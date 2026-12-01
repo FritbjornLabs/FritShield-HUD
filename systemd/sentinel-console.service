@@ -1,0 +1,14 @@
+[Unit]
+Description=Sentinel Console — Local-Only Telemetry HUD & Command API
+After=network.target graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 -m sentinel_console --host 127.0.0.1 --port 8787
+WorkingDirectory=%h/sentinel-console
+Environment=PYTHONUNBUFFERED=1
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target
