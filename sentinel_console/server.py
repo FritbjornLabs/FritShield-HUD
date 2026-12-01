@@ -302,7 +302,7 @@ def make_handler(runtime: ConsoleRuntime) -> type[BaseHTTPRequestHandler]:
             self.send_header("Referrer-Policy", "no-referrer")
             self.send_header(
                 "Content-Security-Policy",
-                "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'",
+                "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'",
             )
             if content_length is not None:
                 self.send_header("Content-Length", str(content_length))
@@ -368,6 +368,13 @@ def make_handler(runtime: ConsoleRuntime) -> type[BaseHTTPRequestHandler]:
                 pass
             finally:
                 runtime.broker.unsubscribe(sub)
+
+        def do_HEAD(self) -> None:
+            if not self._check_local_host():
+                return
+            self.send_response(HTTPStatus.OK)
+            self._send_common_headers("text/plain; charset=utf-8", 0)
+            self.end_headers()
 
         def do_GET(self) -> None:
             if not self._check_local_host():

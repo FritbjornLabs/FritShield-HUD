@@ -12,8 +12,21 @@
     latest: null,
     pendingAction: null,
     sse: null,
+    lastTelemetryAt: 0,
     hoverIndex: {},
   };
+
+  function showBannerNotice(htmlMsg) {
+    let el = document.getElementById("origin-banner");
+    if (!el) {
+      el = document.createElement("div");
+      el.id = "origin-banner";
+      el.style.cssText =
+        "background:rgba(245,158,11,0.16);border-bottom:1px solid #f59e0b;color:#fde68a;padding:0.7rem 1.25rem;font-size:0.86rem;text-align:center;";
+      document.body.insertBefore(el, document.querySelector("main"));
+    }
+    el.innerHTML = htmlMsg;
+  }
 
   // ---------- Helpers ----------
   function fmtTime(ts) {
@@ -639,6 +652,38 @@
   }
 
   // ---------- Data Loading & SSE Live Stream ----------
+  function appendHistoryPoint(snap) {
+    if (!snap || !snap.cpu || !snap.memory) return;
+    const gpu = snap.gpu || {};
+    const pulse = snap.pulse || {};
+    const lastTs = state.history.length ? state.history[state.history.length - 1].ts : 0;
+    if (snap.ts <= lastTs) return;
+    state.history.push({
+      ts: snap.ts,
+      cpu_pct: snap.cpu.percent,
+      load_1m: snap.cpu.load_1m,
+      mem_pct: snap.memory.percent,
+      mem_used_mb: snap.memory.used_mb,
+      swap_pct: snap.memory.swap_percent,
+      disk_pct: snap.disk.percent,
+      disk_read_kbs: snap.disk.read_kbs,
+      disk_write_kbs: snap.disk.write_kbs,
+      net_rx_kbs: snap.network.rx_kbs,
+      net_tx_kbs: snap.network.tx_kbs,
+      gpu_pct: gpu.utilization_pct ?? null,
+      gpu_mem_pct: gpu.memory_pct ?? null,
+      gpu_temp_c: gpu.temp_c ?? null,
+      cpu_temp_c: snap.cpu.temp_c ?? null,
+      anomalies_seen: pulse.anomalies_seen || 0,
+      edr_events: pulse.edr_events || 0,
+      scans_seen: pulse.scans_seen || 0,
+    });
+    const cutoff = snap.ts - state.windowSec;
+    while (state.history.length > 2 && state.history[0].ts < cutoff) {
+      state.history.shift();
+    }
+  }
+
   async function loadHistory() {
     try {
       const data = await apiGet(`/api/v1/telemetry/history?window=${state.windowSec}&max_points=320`);
@@ -649,27 +694,91 @@
     }
   }
 
-  async function loadInitialData() {
+  async function pollFallbackTick() {
+    if (state.paused) return;
+    // Only poll if SSE hasn't delivered a telemetry frame in the last 3.5 seconds
+    if (Date.now() - state.lastTelemetryAt < 3500) return;
     try {
-      const [current, hist, evs, acts] = await Promise.all([
+      const [current, evs] = await Promise.all([
         apiGet("/api/v1/telemetry/current"),
-        apiGet(`/api/v1/telemetry/history?window=${state.windowSec}&max_points=320`),
         apiGet("/api/v1/events?limit=200"),
-        apiGet("/api/v1/actions"),
       ]);
-      state.history = hist.points || [];
-      state.events = evs.events || [];
-      state.actions = acts.actions || [];
-      renderActions();
+      state.lastTelemetryAt = Date.now();
       renderSnapshot(current);
+      appendHistoryPoint(current);
+      state.events = evs.events || state.events;
       renderEvents();
       renderAllCharts();
+      if (!state.actions.length) {
+        const acts = await apiGet("/api/v1/actions");
+        state.actions = acts.actions || [];
+        renderActions();
+      }
+      const badge = document.getElementById("stream-badge");
+      if (badge && !badge.textContent.includes("LIVE STREAM")) {
+        badge.className = "pill pill-live";
+        badge.innerHTML = '<span class="dot"></span>LIVE POLL';
+      }
     } catch (err) {
-      toast(`Initial sync error: ${err.message}`, true);
+      console.error("Fallback poll error:", err);
+    }
+  }
+
+  async function loadInitialData() {
+    if (window.location.protocol === "file:") {
+      showBannerNotice(
+        'You opened <code>index.html</code> directly as a static file. Open the live local server instead: ' +
+        '<a href="http://127.0.0.1:8787/" style="color:#22d3ee;font-weight:700;text-decoration:underline">http://127.0.0.1:8787/</a>'
+      );
+      document.getElementById("host-meta").textContent = "Static file preview — open http://127.0.0.1:8787/ for live telemetry";
+      return;
+    }
+
+    const results = await Promise.allSettled([
+      apiGet("/api/v1/telemetry/current"),
+      apiGet(`/api/v1/telemetry/history?window=${state.windowSec}&max_points=320`),
+      apiGet("/api/v1/events?limit=200"),
+      apiGet("/api/v1/actions"),
+    ]);
+
+    let anyFailed = false;
+    if (results[1].status === "fulfilled") {
+      state.history = results[1].value.points || [];
+    } else {
+      anyFailed = true;
+    }
+    if (results[2].status === "fulfilled") {
+      state.events = results[2].value.events || [];
+      renderEvents();
+    } else {
+      anyFailed = true;
+    }
+    if (results[3].status === "fulfilled") {
+      state.actions = results[3].value.actions || [];
+      renderActions();
+    } else {
+      anyFailed = true;
+    }
+    if (results[0].status === "fulfilled") {
+      state.lastTelemetryAt = Date.now();
+      renderSnapshot(results[0].value);
+      appendHistoryPoint(results[0].value);
+      renderAllCharts();
+    } else {
+      anyFailed = true;
+    }
+
+    if (anyFailed && results.every((r) => r.status === "rejected")) {
+      showBannerNotice(
+        'Cannot reach the Sentinel Console local API from this address. Make sure the service is running (<code>systemctl --user start sentinel-console.service</code>) and open ' +
+        '<a href="http://127.0.0.1:8787/" style="color:#22d3ee;font-weight:700;text-decoration:underline">http://127.0.0.1:8787/</a>.'
+      );
+      toast("Unable to reach local API — check http://127.0.0.1:8787/", true);
     }
   }
 
   function connectSSE() {
+    if (window.location.protocol === "file:") return;
     if (state.sse) state.sse.close();
     const badge = document.getElementById("stream-badge");
     const sse = new EventSource("/api/v1/stream");
@@ -689,35 +798,9 @@
       if (state.paused) return;
       try {
         const snap = JSON.parse(ev.data);
+        state.lastTelemetryAt = Date.now();
         renderSnapshot(snap);
-
-        const gpu = snap.gpu || {};
-        const pulse = snap.pulse || {};
-        state.history.push({
-          ts: snap.ts,
-          cpu_pct: snap.cpu.percent,
-          load_1m: snap.cpu.load_1m,
-          mem_pct: snap.memory.percent,
-          mem_used_mb: snap.memory.used_mb,
-          swap_pct: snap.memory.swap_percent,
-          disk_pct: snap.disk.percent,
-          disk_read_kbs: snap.disk.read_kbs,
-          disk_write_kbs: snap.disk.write_kbs,
-          net_rx_kbs: snap.network.rx_kbs,
-          net_tx_kbs: snap.network.tx_kbs,
-          gpu_pct: gpu.utilization_pct ?? null,
-          gpu_mem_pct: gpu.memory_pct ?? null,
-          gpu_temp_c: gpu.temp_c ?? null,
-          cpu_temp_c: snap.cpu.temp_c ?? null,
-          anomalies_seen: pulse.anomalies_seen || 0,
-          edr_events: pulse.edr_events || 0,
-          scans_seen: pulse.scans_seen || 0,
-        });
-
-        const cutoff = snap.ts - state.windowSec;
-        while (state.history.length > 2 && state.history[0].ts < cutoff) {
-          state.history.shift();
-        }
+        appendHistoryPoint(snap);
         renderAllCharts();
       } catch (err) {
         console.error("SSE telemetry parse error:", err);
@@ -802,5 +885,8 @@
   ["chart-cpu", "chart-mem", "chart-io", "chart-pulse"].forEach(wireChartHover);
   window.addEventListener("resize", renderAllCharts);
 
-  loadInitialData().then(connectSSE);
+  loadInitialData().then(() => {
+    connectSSE();
+    setInterval(pollFallbackTick, 2500);
+  });
 })();
