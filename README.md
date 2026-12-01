@@ -4,6 +4,8 @@
 
 It plugs into your local Linux server cleanly from outside **Sentinel Stack**—adding **zero layers of code** to `sentinel-stack`—and runs with **zero external Python pip dependencies** (100% Python 3 standard library + offline-ready HTML5 Canvas UI).
 
+![Sentinel Console Live Local Telemetry HUD](website/sentinel-console-preview.webp)
+
 ---
 
 ## Core Design Principles
