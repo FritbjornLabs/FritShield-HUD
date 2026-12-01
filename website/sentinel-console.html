@@ -53,11 +53,36 @@
                 A standalone, strictly local-only live telemetry HUD, timeline graph monitor, running activity report stream, and interactive terminal command deck built by <strong>Fritbjörn Labs</strong>. Designed as a separate, decoupled API companion for <a href="sentinel-stack.html">Sentinel Stack</a> &mdash; plugging into your local Linux host with <strong>zero code changes</strong> to Sentinel Stack and zero remote exposure.
             </p>
             <div class="btn-group">
-                <a href="#quickstart" class="btn btn-cyan">Quickstart Install &darr;</a>
+                <a href="#preview" class="btn btn-cyan">Live HUD Preview &darr;</a>
+                <a href="#quickstart" class="btn btn-cyan-outline">Quickstart Install &darr;</a>
                 <a href="#api" class="btn btn-cyan-outline">Local REST &amp; SSE API &darr;</a>
                 <a href="sentinel-stack.html" class="btn btn-emerald-outline">Explore Sentinel Stack &rarr;</a>
                 <a href="license.html" class="btn btn-gold">Open-Source License &rarr;</a>
             </div>
+        </section>
+
+        <section class="section" id="preview">
+            <div class="section-header">
+                <div class="section-kicker">Live Local Screenshot</div>
+                <h2>Real-Time System Telemetry &amp; Command Deck in Action</h2>
+                <p>Captured directly from a live Ubuntu 24.04 Sentinel Stack workstation running Sentinel Console on <code>http://127.0.0.1:8787/</code> &mdash; showing live CPU/thermal, RAM/NVIDIA GTX 1050 GPU, Network/Disk I/O, Kernel EDR &amp; anomaly pulse timelines, the running Website Sentinel &amp; AI Advisor report stream, and one-click terminal buttons.</p>
+            </div>
+
+            <figure style="margin: 0; background: #09101a; border: 1px solid rgba(34, 211, 238, 0.32); border-radius: 14px; overflow: hidden; box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);">
+                <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; padding: 0.65rem 1rem; background: #0d1624; border-bottom: 1px solid rgba(255, 255, 255, 0.08); font-family: 'JetBrains Mono', monospace; font-size: 0.78rem; color: #94a3b8;">
+                    <span style="display: inline-flex; align-items: center; gap: 0.45rem;">
+                        <span style="display:inline-block;width:9px;height:9px;border-radius:50%;background:#34d399;box-shadow:0 0 8px #34d399;"></span>
+                        <strong style="color:#e2e8f0;">http://127.0.0.1:8787/</strong> &mdash; LOCAL-ONLY &bull; LIVE SSE STREAM
+                    </span>
+                    <a href="sentinel-console-preview.webp" target="_blank" rel="noopener" style="color: #22d3ee; text-decoration: none;">Open Full Resolution &nearr;</a>
+                </div>
+                <a href="sentinel-console-preview.webp" target="_blank" rel="noopener" style="display: block; line-height: 0;">
+                    <img src="sentinel-console-preview.webp" alt="Sentinel Console live local telemetry HUD showing CPU, RAM, NVIDIA GPU, Disk/Network timelines, Sentinel EDR anomaly pulse graph, running activity report stream, and Terminal Command Deck buttons" width="1911" height="957" loading="lazy" style="width: 100%; height: auto; display: block;">
+                </a>
+                <figcaption style="padding: 0.85rem 1.1rem; font-size: 0.84rem; color: #94a3b8; border-top: 1px solid rgba(255, 255, 255, 0.06); background: #0b121e;">
+                    Live 5-minute timeline window with 1-second SSE updates, per-core CPU bars, NVIDIA GPU &amp; VRAM telemetry, Kernel EDR/anomaly pulse markers, real-time parsed <code>sentinel-healer</code> &amp; <code>website-sentinel</code> reports, and interactive <code>pkexec</code> terminal launch buttons &mdash; served 100% locally with zero remote exposure.
+                </figcaption>
+            </figure>
         </section>
 
         <section class="section">
