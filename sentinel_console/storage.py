@@ -1,0 +1,290 @@
+"""SQLite time-series telemetry and running event store for Sentinel Console."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import threading
+import time
+from pathlib import Path
+from typing import Any
+
+
+class TelemetryStore:
+    """Thread-safe local SQLite store for timeline metrics and running activity reports."""
+
+    def __init__(self, db_path: Path, retention_hours: int = 24) -> None:
+        self.db_path = Path(db_path)
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self.retention_seconds = max(3600, int(retention_hours) * 3600)
+        self._lock = threading.Lock()
+        self._last_prune = 0.0
+        self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
+        self._conn.row_factory = sqlite3.Row
+        self._init_schema()
+
+    def _init_schema(self) -> None:
+        with self._lock:
+            self._conn.execute("PRAGMA journal_mode=WAL;")
+            self._conn.execute("PRAGMA synchronous=NORMAL;")
+            self._conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS metrics (
+                    ts REAL PRIMARY KEY,
+                    cpu_pct REAL NOT NULL,
+                    load_1m REAL NOT NULL,
+                    mem_pct REAL NOT NULL,
+                    mem_used_mb REAL NOT NULL,
+                    swap_pct REAL NOT NULL,
+                    disk_pct REAL NOT NULL,
+                    disk_read_kbs REAL NOT NULL,
+                    disk_write_kbs REAL NOT NULL,
+                    net_rx_kbs REAL NOT NULL,
+                    net_tx_kbs REAL NOT NULL,
+                    gpu_pct REAL,
+                    gpu_mem_pct REAL,
+                    gpu_temp_c REAL,
+                    cpu_temp_c REAL,
+                    anomalies_seen INTEGER NOT NULL DEFAULT 0,
+                    edr_events INTEGER NOT NULL DEFAULT 0,
+                    scans_seen INTEGER NOT NULL DEFAULT 0
+                );
+                """
+            )
+            self._conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS events (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    ts REAL NOT NULL,
+                    source TEXT NOT NULL,
+                    severity TEXT NOT NULL,
+                    category TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    message TEXT NOT NULL,
+                    details_json TEXT,
+                    dedup_key TEXT UNIQUE
+                );
+                """
+            )
+            self._conn.execute("CREATE INDEX IF NOT EXISTS idx_events_ts ON events(ts DESC);")
+            self._conn.execute("CREATE INDEX IF NOT EXISTS idx_events_source ON events(source, ts DESC);")
+            self._conn.commit()
+
+    def record_metric(self, point: dict[str, Any]) -> None:
+        now = float(point.get("ts", time.time()))
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT OR REPLACE INTO metrics (
+                    ts, cpu_pct, load_1m, mem_pct, mem_used_mb, swap_pct,
+                    disk_pct, disk_read_kbs, disk_write_kbs, net_rx_kbs, net_tx_kbs,
+                    gpu_pct, gpu_mem_pct, gpu_temp_c, cpu_temp_c,
+                    anomalies_seen, edr_events, scans_seen
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    now,
+                    float(point.get("cpu_pct", 0.0)),
+                    float(point.get("load_1m", 0.0)),
+                    float(point.get("mem_pct", 0.0)),
+                    float(point.get("mem_used_mb", 0.0)),
+                    float(point.get("swap_pct", 0.0)),
+                    float(point.get("disk_pct", 0.0)),
+                    float(point.get("disk_read_kbs", 0.0)),
+                    float(point.get("disk_write_kbs", 0.0)),
+                    float(point.get("net_rx_kbs", 0.0)),
+                    float(point.get("net_tx_kbs", 0.0)),
+                    point.get("gpu_pct"),
+                    point.get("gpu_mem_pct"),
+                    point.get("gpu_temp_c"),
+                    point.get("cpu_temp_c"),
+                    int(point.get("anomalies_seen", 0)),
+                    int(point.get("edr_events", 0)),
+                    int(point.get("scans_seen", 0)),
+                ),
+            )
+            if now - self._last_prune > 300:
+                cutoff = now - self.retention_seconds
+                self._conn.execute("DELETE FROM metrics WHERE ts < ?", (cutoff,))
+                self._conn.execute("DELETE FROM events WHERE ts < ?", (cutoff - 86400,))
+                self._last_prune = now
+            self._conn.commit()
+
+    def get_metric_history(self, window_sec: int = 300, max_points: int = 360) -> list[dict[str, Any]]:
+        window = max(60, min(86400, int(window_sec)))
+        since = time.time() - window
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT ts, cpu_pct, load_1m, mem_pct, mem_used_mb, swap_pct,
+                       disk_pct, disk_read_kbs, disk_write_kbs, net_rx_kbs, net_tx_kbs,
+                       gpu_pct, gpu_mem_pct, gpu_temp_c, cpu_temp_c,
+                       anomalies_seen, edr_events, scans_seen
+                FROM metrics
+                WHERE ts >= ?
+                ORDER BY ts ASC
+                """,
+                (since,),
+            ).fetchall()
+
+        points = [dict(r) for r in rows]
+        if len(points) <= max_points:
+            return points
+
+        # Downsample cleanly by bucketing while preserving peak anomaly/edr/scan pulses
+        bucket_size = len(points) / max_points
+        downsampled: list[dict[str, Any]] = []
+        idx = 0.0
+        while idx < len(points):
+            start = int(idx)
+            end = min(len(points), max(start + 1, int(idx + bucket_size)))
+            chunk = points[start:end]
+            last = chunk[-1]
+            def avg(key: str) -> float | None:
+                vals = [c[key] for c in chunk if c[key] is not None]
+                return round(sum(vals) / len(vals), 2) if vals else None
+
+            downsampled.append(
+                {
+                    "ts": last["ts"],
+                    "cpu_pct": avg("cpu_pct") or 0.0,
+                    "load_1m": avg("load_1m") or 0.0,
+                    "mem_pct": avg("mem_pct") or 0.0,
+                    "mem_used_mb": avg("mem_used_mb") or 0.0,
+                    "swap_pct": avg("swap_pct") or 0.0,
+                    "disk_pct": avg("disk_pct") or 0.0,
+                    "disk_read_kbs": avg("disk_read_kbs") or 0.0,
+                    "disk_write_kbs": avg("disk_write_kbs") or 0.0,
+                    "net_rx_kbs": avg("net_rx_kbs") or 0.0,
+                    "net_tx_kbs": avg("net_tx_kbs") or 0.0,
+                    "gpu_pct": avg("gpu_pct"),
+                    "gpu_mem_pct": avg("gpu_mem_pct"),
+                    "gpu_temp_c": avg("gpu_temp_c"),
+                    "cpu_temp_c": avg("cpu_temp_c"),
+                    "anomalies_seen": sum(int(c["anomalies_seen"]) for c in chunk),
+                    "edr_events": sum(int(c["edr_events"]) for c in chunk),
+                    "scans_seen": sum(int(c["scans_seen"]) for c in chunk),
+                }
+            )
+            idx += bucket_size
+        return downsampled
+
+    def add_event(
+        self,
+        *,
+        ts: float,
+        source: str,
+        severity: str,
+        category: str,
+        title: str,
+        message: str,
+        details: dict[str, Any] | None = None,
+        dedup_key: str | None = None,
+    ) -> dict[str, Any] | None:
+        details_json = json.dumps(details, separators=(",", ":")) if details else None
+        with self._lock:
+            try:
+                cur = self._conn.execute(
+                    """
+                    INSERT INTO events (ts, source, severity, category, title, message, details_json, dedup_key)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (float(ts), source, severity, category, title, message, details_json, dedup_key),
+                )
+                self._conn.commit()
+                row_id = cur.lastrowid
+            except sqlite3.IntegrityError:
+                return None
+
+        return {
+            "id": row_id,
+            "ts": float(ts),
+            "source": source,
+            "severity": severity,
+            "category": category,
+            "title": title,
+            "message": message,
+            "details": details or {},
+        }
+
+    def list_events(
+        self,
+        limit: int = 150,
+        source: str | None = None,
+        severity: str | None = None,
+        search: str | None = None,
+        since_ts: float | None = None,
+    ) -> list[dict[str, Any]]:
+        limit = max(1, min(1000, int(limit)))
+        clauses: list[str] = []
+        params: list[Any] = []
+        if source and source != "all":
+            clauses.append("source = ?")
+            params.append(source)
+        if severity and severity != "all":
+            clauses.append("severity = ?")
+            params.append(severity)
+        if since_ts is not None:
+            clauses.append("ts >= ?")
+            params.append(float(since_ts))
+        if search:
+            clauses.append("(title LIKE ? OR message LIKE ? OR category LIKE ?)")
+            like = f"%{search}%"
+            params.extend([like, like, like])
+
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        query = f"""
+            SELECT id, ts, source, severity, category, title, message, details_json
+            FROM events
+            {where}
+            ORDER BY ts DESC, id DESC
+            LIMIT ?
+        """
+        params.append(limit)
+        with self._lock:
+            rows = self._conn.execute(query, params).fetchall()
+
+        results: list[dict[str, Any]] = []
+        for r in rows:
+            details = {}
+            if r["details_json"]:
+                try:
+                    details = json.loads(r["details_json"])
+                except Exception:
+                    details = {}
+            results.append(
+                {
+                    "id": r["id"],
+                    "ts": r["ts"],
+                    "source": r["source"],
+                    "severity": r["severity"],
+                    "category": r["category"],
+                    "title": r["title"],
+                    "message": r["message"],
+                    "details": details,
+                }
+            )
+        return results
+
+    def event_counts_since(self, since_ts: float) -> dict[str, int]:
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT severity, COUNT(*) AS cnt
+                FROM events
+                WHERE ts >= ?
+                GROUP BY severity
+                """,
+                (float(since_ts),),
+            ).fetchall()
+        counts = {"ok": 0, "info": 0, "warn": 0, "alert": 0, "total": 0}
+        for r in rows:
+            sev = str(r["severity"]).lower()
+            cnt = int(r["cnt"])
+            counts[sev] = counts.get(sev, 0) + cnt
+            counts["total"] += cnt
+        return counts
+
+    def close(self) -> None:
+        with self._lock:
+            self._conn.close()

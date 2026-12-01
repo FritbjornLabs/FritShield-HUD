@@ -1,0 +1,24 @@
+[
+  {
+    "id": "custom-disk-usage",
+    "label": "Disk & Mount Summary",
+    "category": "Custom",
+    "description": "Show mounted filesystems and largest home directories in a terminal.",
+    "command": "df -hT && echo '' && du -sh ~/* 2>/dev/null | sort -hr | head -n 15",
+    "requires_root": false,
+    "confirm": false,
+    "keep_open": true,
+    "badge": "DISK"
+  },
+  {
+    "id": "custom-ports-audit",
+    "label": "Listening Ports (ss)",
+    "category": "Custom",
+    "description": "Inspect active TCP/UDP listening sockets on this host.",
+    "command": "ss -tulnp",
+    "requires_root": false,
+    "confirm": false,
+    "keep_open": true,
+    "badge": "NET"
+  }
+]

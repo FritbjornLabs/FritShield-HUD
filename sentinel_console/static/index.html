@@ -1,0 +1,289 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="console-token" content="__CONSOLE_TOKEN__">
+  <title>Sentinel Console — Local Telemetry &amp; Command HUD</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-left">
+      <div class="brand-mark" aria-hidden="true">SC</div>
+      <div class="brand-text">
+        <div class="brand-row">
+          <h1>Sentinel Console</h1>
+          <span class="pill pill-lock" title="Strictly bound to loopback 127.0.0.1 with Host/Origin/Token enforcement">LOCAL-ONLY &bull; 127.0.0.1</span>
+          <span id="stream-badge" class="pill pill-live"><span class="dot"></span>CONNECTING</span>
+        </div>
+        <div id="host-meta" class="host-meta">Initializing local telemetry stream...</div>
+      </div>
+    </div>
+
+    <div class="topbar-controls">
+      <div class="window-group" role="group" aria-label="Timeline window">
+        <button class="seg-btn active" data-window="300">5m</button>
+        <button class="seg-btn" data-window="900">15m</button>
+        <button class="seg-btn" data-window="3600">1h</button>
+        <button class="seg-btn" data-window="21600">6h</button>
+      </div>
+      <button id="pause-btn" class="ctrl-btn" type="button">Pause Feed</button>
+      <button id="export-btn" class="ctrl-btn" type="button">Export JSON</button>
+      <a class="ctrl-btn ctrl-link" href="/api/v1/openapi.json" target="_blank" rel="noopener">API Schema</a>
+    </div>
+  </header>
+
+  <main class="dashboard">
+    <!-- Live KPI Strip -->
+    <section class="kpi-grid" aria-label="Live system measurements">
+      <article class="kpi-card">
+        <div class="kpi-head">
+          <span class="kpi-label">CPU &amp; Load</span>
+          <span id="kpi-cpu-temp" class="kpi-sub">-- &deg;C</span>
+        </div>
+        <div class="kpi-value" id="kpi-cpu">--%</div>
+        <div class="kpi-foot" id="kpi-load">Load: -- / -- / --</div>
+        <div class="core-bars" id="core-bars" aria-label="Per-core utilization"></div>
+      </article>
+
+      <article class="kpi-card">
+        <div class="kpi-head">
+          <span class="kpi-label">Memory &amp; Swap</span>
+          <span id="kpi-swap" class="kpi-sub">Swap: --%</span>
+        </div>
+        <div class="kpi-value" id="kpi-mem">--%</div>
+        <div class="kpi-foot" id="kpi-mem-detail">-- / -- GiB</div>
+        <div class="meter"><div id="meter-mem" class="meter-fill meter-cyan"></div></div>
+      </article>
+
+      <article class="kpi-card">
+        <div class="kpi-head">
+          <span class="kpi-label">GPU &amp; VRAM</span>
+          <span id="kpi-gpu-temp" class="kpi-sub">-- &deg;C</span>
+        </div>
+        <div class="kpi-value" id="kpi-gpu">N/A</div>
+        <div class="kpi-foot" id="kpi-gpu-detail">No NVIDIA GPU detected</div>
+        <div class="meter"><div id="meter-gpu" class="meter-fill meter-amber"></div></div>
+      </article>
+
+      <article class="kpi-card">
+        <div class="kpi-head">
+          <span class="kpi-label">Root Disk &amp; I/O</span>
+          <span id="kpi-disk-free" class="kpi-sub">-- GiB free</span>
+        </div>
+        <div class="kpi-value" id="kpi-disk">--%</div>
+        <div class="kpi-foot" id="kpi-disk-io">R: -- KB/s &bull; W: -- KB/s</div>
+        <div class="meter"><div id="meter-disk" class="meter-fill meter-emerald"></div></div>
+      </article>
+
+      <article class="kpi-card">
+        <div class="kpi-head">
+          <span class="kpi-label">Network Throughput</span>
+          <span id="kpi-net-ifaces" class="kpi-sub">-- ifaces</span>
+        </div>
+        <div class="kpi-value" id="kpi-net">-- KB/s</div>
+        <div class="kpi-foot" id="kpi-net-detail">RX: -- &bull; TX: --</div>
+        <div class="net-split" id="kpi-net-totals">Total RX/TX: --</div>
+      </article>
+
+      <article class="kpi-card kpi-sentinel">
+        <div class="kpi-head">
+          <span class="kpi-label">Sentinel Posture</span>
+          <span id="kpi-bridge-tag" class="kpi-sub">Bridge: Off</span>
+        </div>
+        <div class="kpi-value" id="kpi-sentinel-state">--</div>
+        <div class="kpi-foot" id="kpi-website-state">Website Sentinel: --</div>
+        <div class="kpi-foot" id="kpi-events-1h">Events (1h): --</div>
+      </article>
+    </section>
+
+    <!-- Live Timeline Charts -->
+    <section class="charts-grid" aria-label="Time-series telemetry graphs">
+      <article class="panel chart-panel">
+        <div class="panel-head">
+          <div>
+            <h2>CPU Utilization &amp; Thermal Timeline</h2>
+            <div class="legend">
+              <span class="leg"><i class="sw sw-cyan"></i>CPU %</span>
+              <span class="leg"><i class="sw sw-amber"></i>CPU Temp &deg;C</span>
+              <span class="leg"><i class="sw sw-violet"></i>GPU Temp &deg;C</span>
+            </div>
+          </div>
+          <div class="chart-stats" id="stats-cpu">--</div>
+        </div>
+        <div class="canvas-wrap">
+          <canvas id="chart-cpu"></canvas>
+          <div class="chart-tooltip" id="tip-cpu"></div>
+        </div>
+      </article>
+
+      <article class="panel chart-panel">
+        <div class="panel-head">
+          <div>
+            <h2>Memory &amp; GPU Timeline</h2>
+            <div class="legend">
+              <span class="leg"><i class="sw sw-emerald"></i>RAM %</span>
+              <span class="leg"><i class="sw sw-amber"></i>GPU Util %</span>
+              <span class="leg"><i class="sw sw-rose"></i>VRAM %</span>
+            </div>
+          </div>
+          <div class="chart-stats" id="stats-mem">--</div>
+        </div>
+        <div class="canvas-wrap">
+          <canvas id="chart-mem"></canvas>
+          <div class="chart-tooltip" id="tip-mem"></div>
+        </div>
+      </article>
+
+      <article class="panel chart-panel">
+        <div class="panel-head">
+          <div>
+            <h2>Network &amp; Disk I/O Timeline</h2>
+            <div class="legend">
+              <span class="leg"><i class="sw sw-cyan"></i>Net RX</span>
+              <span class="leg"><i class="sw sw-violet"></i>Net TX</span>
+              <span class="leg"><i class="sw sw-emerald"></i>Disk R</span>
+              <span class="leg"><i class="sw sw-amber"></i>Disk W</span>
+            </div>
+          </div>
+          <div class="chart-stats" id="stats-io">--</div>
+        </div>
+        <div class="canvas-wrap">
+          <canvas id="chart-io"></canvas>
+          <div class="chart-tooltip" id="tip-io"></div>
+        </div>
+      </article>
+
+      <article class="panel chart-panel">
+        <div class="panel-head">
+          <div>
+            <h2>Sentinel Activity &amp; Anomaly Pulse</h2>
+            <div class="legend">
+              <span class="leg"><i class="sw sw-emerald"></i>Scans</span>
+              <span class="leg"><i class="sw sw-amber"></i>EDR Triggers</span>
+              <span class="leg"><i class="sw sw-rose"></i>Anomalies</span>
+            </div>
+          </div>
+          <div class="chart-stats" id="stats-pulse">--</div>
+        </div>
+        <div class="canvas-wrap">
+          <canvas id="chart-pulse"></canvas>
+          <div class="chart-tooltip" id="tip-pulse"></div>
+        </div>
+      </article>
+    </section>
+
+    <!-- Main Operational Split -->
+    <section class="workspace-grid">
+      <!-- Left: Running Reports + Services + Processes -->
+      <div class="workspace-left">
+        <article class="panel feed-panel">
+          <div class="panel-head feed-head">
+            <div>
+              <h2>Running Activity &amp; Report Stream</h2>
+              <div class="panel-sub">Real-time parsed feed from <code>sentinel-healer</code>, <code>website-sentinel</code>, and operator launches</div>
+            </div>
+            <div class="feed-controls">
+              <select id="filter-source" aria-label="Filter by source">
+                <option value="all">All Sources</option>
+                <option value="sentinel-healer">Sentinel Healer</option>
+                <option value="website-sentinel">Website Sentinel</option>
+                <option value="actions">Operator Actions</option>
+              </select>
+              <select id="filter-severity" aria-label="Filter by severity">
+                <option value="all">All Levels</option>
+                <option value="ok">OK</option>
+                <option value="info">Info</option>
+                <option value="warn">Warn</option>
+                <option value="alert">Alert</option>
+              </select>
+              <input id="filter-search" type="search" placeholder="Search reports..." aria-label="Search reports">
+            </div>
+          </div>
+          <div id="event-feed" class="event-feed" role="log" aria-live="polite"></div>
+        </article>
+
+        <div class="sub-grid">
+          <article class="panel">
+            <div class="panel-head">
+              <h2>Daemon &amp; Timer Health</h2>
+              <span id="ollama-pill" class="pill pill-muted">Ollama: --</span>
+            </div>
+            <div id="service-list" class="service-list"></div>
+            <div id="ollama-models" class="ollama-models"></div>
+          </article>
+
+          <article class="panel">
+            <div class="panel-head">
+              <h2>Top Host Processes</h2>
+              <span class="panel-sub">Sorted by CPU %</span>
+            </div>
+            <div class="table-scroll">
+              <table class="proc-table">
+                <thead>
+                  <tr>
+                    <th>PID</th>
+                    <th>Command</th>
+                    <th>User</th>
+                    <th>CPU</th>
+                    <th>MEM</th>
+                  </tr>
+                </thead>
+                <tbody id="proc-tbody"></tbody>
+              </table>
+            </div>
+          </article>
+        </div>
+      </div>
+
+      <!-- Right: Terminal Command Deck + Optional Deep Bridge -->
+      <div class="workspace-right">
+        <article class="panel command-panel">
+          <div class="panel-head">
+            <div>
+              <h2>Terminal Command Deck</h2>
+              <div class="panel-sub">Click any button to launch a local desktop terminal running that script</div>
+            </div>
+          </div>
+          <div id="action-deck" class="action-deck"></div>
+        </article>
+
+        <article class="panel bridge-panel">
+          <div class="panel-head">
+            <div>
+              <h2>Deep Sentinel Stack Bridge</h2>
+              <div class="panel-sub">Root-protected vault, ledger &amp; AI advisor telemetry (zero changes to sentinel-stack)</div>
+            </div>
+            <span id="bridge-status-pill" class="pill pill-muted">NOT CONNECTED</span>
+          </div>
+          <div id="bridge-body" class="bridge-body"></div>
+        </article>
+      </div>
+    </section>
+  </main>
+
+  <!-- Confirmation Modal for Sensitive Commands -->
+  <div id="confirm-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3 id="modal-title">Confirm Terminal Launch</h3>
+        <button id="modal-close" class="icon-btn" type="button" aria-label="Close">&times;</button>
+      </div>
+      <p id="modal-desc" class="modal-desc"></p>
+      <div class="modal-cmd-wrap">
+        <div class="modal-cmd-label">Exact Command to Execute in Terminal</div>
+        <pre><code id="modal-cmd"></code></pre>
+      </div>
+      <div class="modal-actions">
+        <button id="modal-cancel" class="ctrl-btn" type="button">Cancel</button>
+        <button id="modal-confirm" class="ctrl-btn btn-primary" type="button">Launch Terminal &rarr;</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

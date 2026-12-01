@@ -1,0 +1,145 @@
+"""Configuration, loopback safety enforcement, and runtime paths for Sentinel Console."""
+
+from __future__ import annotations
+
+import json
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+ALLOWED_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+
+DEFAULT_SERVICES = [
+    "sentinel-healer.service",
+    "auditd.service",
+    "clamav-daemon.service",
+    "clamav-freshclam.service",
+    "ufw.service",
+    "ollama.service",
+    "ssh.service",
+]
+
+DEFAULT_USER_TIMERS = [
+    "website-sentinel.timer",
+]
+
+
+def default_state_dir() -> Path:
+    base = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local" / "state"))
+    return base / "sentinel-console"
+
+
+def default_config_dir() -> Path:
+    base = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
+    return base / "sentinel-console"
+
+
+def validate_loopback_host(host: str) -> str:
+    cleaned = (host or "").strip().lower()
+    if cleaned not in ALLOWED_LOOPBACK_HOSTS:
+        raise ValueError(
+            f"Refusing non-loopback bind host '{host}'. "
+            f"Sentinel Console is strictly local-only and only allows: {sorted(ALLOWED_LOOPBACK_HOSTS)}"
+        )
+    return cleaned
+
+
+@dataclass
+class ConsoleConfig:
+    host: str = "127.0.0.1"
+    port: int = 8787
+    sample_interval_sec: float = 1.0
+    history_retention_hours: int = 24
+    state_dir: Path = field(default_factory=default_state_dir)
+    config_dir: Path = field(default_factory=default_config_dir)
+    bridge_snapshot_path: Path = field(
+        default_factory=lambda: Path("/run/sentinel-console-bridge/snapshot.json")
+    )
+    ollama_url: str = "http://127.0.0.1:11434"
+    sentinel_stack_dir: Path = field(
+        default_factory=lambda: Path.home() / "sentinel-stack"
+    )
+    console_repo_dir: Path = field(
+        default_factory=lambda: Path(__file__).resolve().parent.parent
+    )
+    services: list[str] = field(default_factory=lambda: list(DEFAULT_SERVICES))
+    user_timers: list[str] = field(default_factory=lambda: list(DEFAULT_USER_TIMERS))
+
+    def __post_init__(self) -> None:
+        self.host = validate_loopback_host(self.host)
+        if not (1024 <= int(self.port) <= 65535):
+            raise ValueError(f"Port must be an unprivileged local port (1024-65535), got {self.port}")
+        self.port = int(self.port)
+        self.sample_interval_sec = max(0.5, min(10.0, float(self.sample_interval_sec)))
+        self.history_retention_hours = max(1, min(168, int(self.history_retention_hours)))
+        self.state_dir = Path(self.state_dir)
+        self.config_dir = Path(self.config_dir)
+        self.bridge_snapshot_path = Path(self.bridge_snapshot_path)
+        self.sentinel_stack_dir = Path(self.sentinel_stack_dir)
+        self.console_repo_dir = Path(self.console_repo_dir)
+
+    @property
+    def db_path(self) -> Path:
+        return self.state_dir / "telemetry.db"
+
+    @property
+    def token_path(self) -> Path:
+        return self.state_dir / "api.token"
+
+    @property
+    def local_snapshot_cache_path(self) -> Path:
+        return self.state_dir / "bridge_snapshot.json"
+
+    @property
+    def custom_actions_path(self) -> Path:
+        return self.config_dir / "actions.json"
+
+    @classmethod
+    def load(
+        cls,
+        host: str | None = None,
+        port: int | None = None,
+        config_file: Path | None = None,
+    ) -> "ConsoleConfig":
+        data: dict[str, Any] = {}
+        cfg_path = config_file or (default_config_dir() / "config.json")
+        if cfg_path.is_file():
+            try:
+                raw = json.loads(cfg_path.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    data = raw
+            except Exception:
+                data = {}
+
+        resolved_host = host or os.environ.get("SENTINEL_CONSOLE_HOST") or data.get("host", "127.0.0.1")
+        resolved_port = (
+            port
+            if port is not None
+            else int(os.environ.get("SENTINEL_CONSOLE_PORT", data.get("port", 8787)))
+        )
+
+        kwargs: dict[str, Any] = {
+            "host": resolved_host,
+            "port": resolved_port,
+        }
+        if "sample_interval_sec" in data:
+            kwargs["sample_interval_sec"] = data["sample_interval_sec"]
+        if "history_retention_hours" in data:
+            kwargs["history_retention_hours"] = data["history_retention_hours"]
+        if "bridge_snapshot_path" in data:
+            kwargs["bridge_snapshot_path"] = Path(data["bridge_snapshot_path"])
+        if "ollama_url" in data:
+            kwargs["ollama_url"] = str(data["ollama_url"])
+        if "sentinel_stack_dir" in data:
+            kwargs["sentinel_stack_dir"] = Path(data["sentinel_stack_dir"])
+        if "services" in data and isinstance(data["services"], list):
+            kwargs["services"] = [str(s) for s in data["services"]]
+        if "user_timers" in data and isinstance(data["user_timers"], list):
+            kwargs["user_timers"] = [str(s) for s in data["user_timers"]]
+        if os.environ.get("SENTINEL_CONSOLE_STATE_DIR"):
+            kwargs["state_dir"] = Path(os.environ["SENTINEL_CONSOLE_STATE_DIR"])
+        if os.environ.get("SENTINEL_CONSOLE_CONFIG_DIR"):
+            kwargs["config_dir"] = Path(os.environ["SENTINEL_CONSOLE_CONFIG_DIR"])
+
+        return cls(**kwargs)

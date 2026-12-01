@@ -1,0 +1,806 @@
+(() => {
+  "use strict";
+
+  const TOKEN = document.querySelector('meta[name="console-token"]')?.getAttribute("content") || "";
+
+  const state = {
+    windowSec: 300,
+    paused: false,
+    history: [],
+    events: [],
+    actions: [],
+    latest: null,
+    pendingAction: null,
+    sse: null,
+    hoverIndex: {},
+  };
+
+  // ---------- Helpers ----------
+  function fmtTime(ts) {
+    const d = new Date(ts * 1000);
+    return d.toLocaleTimeString([], { hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  }
+
+  function fmtUptime(sec) {
+    if (!sec || sec < 0) return "--";
+    const d = Math.floor(sec / 86400);
+    const h = Math.floor((sec % 86400) / 3600);
+    const m = Math.floor((sec % 3600) / 60);
+    if (d > 0) return `${d}d ${h}h ${m}m`;
+    if (h > 0) return `${h}h ${m}m`;
+    return `${m}m`;
+  }
+
+  function fmtRate(kbs) {
+    if (kbs == null || Number.isNaN(kbs)) return "--";
+    if (kbs >= 1024) return `${(kbs / 1024).toFixed(2)} MB/s`;
+    return `${kbs.toFixed(1)} KB/s`;
+  }
+
+  function toast(msg, isError = false) {
+    const wrap = document.getElementById("toast-container");
+    const el = document.createElement("div");
+    el.className = `toast${isError ? " error" : ""}`;
+    el.textContent = msg;
+    wrap.appendChild(el);
+    setTimeout(() => {
+      el.style.opacity = "0";
+      el.style.transition = "opacity 0.25s ease";
+      setTimeout(() => el.remove(), 260);
+    }, 3800);
+  }
+
+  async function apiGet(path) {
+    const res = await fetch(path, { cache: "no-store" });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return res.json();
+  }
+
+  async function apiPost(path, body = {}) {
+    const res = await fetch(path, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Console-Token": TOKEN,
+      },
+      body: JSON.stringify(body),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+    return data;
+  }
+
+  // ---------- High-DPI Canvas Line/Bar Timeline Renderer ----------
+  function drawChart(canvasId, tipId, seriesList, options = {}) {
+    const canvas = document.getElementById(canvasId);
+    if (!canvas) return;
+    const rect = canvas.getBoundingClientRect();
+    if (rect.width < 10 || rect.height < 10) return;
+
+    const dpr = window.devicePixelRatio || 1;
+    const w = Math.floor(rect.width * dpr);
+    const h = Math.floor(rect.height * dpr);
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w;
+      canvas.height = h;
+    }
+
+    const ctx = canvas.getContext("2d");
+    ctx.save();
+    ctx.scale(dpr, dpr);
+    const W = rect.width;
+    const H = rect.height;
+
+    ctx.clearRect(0, 0, W, H);
+
+    const pad = { top: 14, right: 12, bottom: 22, left: 42 };
+    const plotW = Math.max(10, W - pad.left - pad.right);
+    const plotH = Math.max(10, H - pad.top - pad.bottom);
+
+    const points = state.history;
+    if (!points.length) {
+      ctx.fillStyle = "#5d7390";
+      ctx.font = "12px monospace";
+      ctx.fillText("Collecting local telemetry samples...", pad.left + 8, pad.top + 24);
+      ctx.restore();
+      return;
+    }
+
+    // Determine Y max
+    let yMax = options.fixedMax || 100;
+    if (!options.fixedMax) {
+      let peak = options.minMax || 10;
+      for (const s of seriesList) {
+        for (const p of points) {
+          const v = p[s.key];
+          if (v != null && v > peak) peak = v;
+        }
+      }
+      yMax = peak * 1.18;
+    }
+
+    // Horizontal gridlines & labels
+    const ticks = 4;
+    ctx.strokeStyle = "rgba(30, 46, 69, 0.7)";
+    ctx.lineWidth = 1;
+    ctx.font = "10px monospace";
+    ctx.fillStyle = "#6c84a3";
+    for (let i = 0; i <= ticks; i++) {
+      const ratio = i / ticks;
+      const y = pad.top + plotH * (1 - ratio);
+      ctx.beginPath();
+      ctx.moveTo(pad.left, y);
+      ctx.lineTo(W - pad.right, y);
+      ctx.stroke();
+
+      const labelVal = yMax * ratio;
+      let label = options.unit === "%" ? `${Math.round(labelVal)}%` : `${labelVal >= 100 ? Math.round(labelVal) : labelVal.toFixed(1)}`;
+      if (options.unit === "rate") {
+        label = labelVal >= 1024 ? `${(labelVal / 1024).toFixed(1)}M` : `${Math.round(labelVal)}K`;
+      } else if (options.unit === "count") {
+        label = `${Math.round(labelVal)}`;
+      }
+      ctx.fillText(label, 5, y + 3);
+    }
+
+    // Time axis labels (start, mid, end)
+    const firstTs = points[0].ts;
+    const lastTs = points[points.length - 1].ts;
+    const midTs = (firstTs + lastTs) / 2;
+    ctx.fillStyle = "#6c84a3";
+    ctx.fillText(fmtTime(firstTs), pad.left, H - 6);
+    ctx.fillText(fmtTime(midTs), pad.left + plotW / 2 - 24, H - 6);
+    ctx.fillText(fmtTime(lastTs), Math.max(pad.left, W - pad.right - 52), H - 6);
+
+    const xFor = (idx) => {
+      if (points.length <= 1) return pad.left + plotW;
+      return pad.left + (idx / (points.length - 1)) * plotW;
+    };
+    const yFor = (val) => {
+      const clamped = Math.max(0, Math.min(yMax, val));
+      return pad.top + plotH * (1 - clamped / yMax);
+    };
+
+    if (options.mode === "bars") {
+      const barW = Math.max(2, Math.min(10, plotW / Math.max(points.length, 20)));
+      points.forEach((p, idx) => {
+        const x = xFor(idx);
+        let offset = 0;
+        seriesList.forEach((s) => {
+          const val = Number(p[s.key] || 0);
+          if (val <= 0) return;
+          const bh = Math.max(3, (Math.min(val, yMax) / yMax) * plotH);
+          ctx.fillStyle = s.color;
+          ctx.fillRect(x - barW / 2 + offset, pad.top + plotH - bh, Math.max(2, barW * 0.7), bh);
+          offset += 2;
+        });
+      });
+    } else {
+      seriesList.forEach((s) => {
+        ctx.beginPath();
+        let started = false;
+        let firstX = pad.left;
+        let lastX = pad.left;
+        points.forEach((p, idx) => {
+          const val = p[s.key];
+          if (val == null) return;
+          const x = xFor(idx);
+          const y = yFor(val);
+          if (!started) {
+            ctx.moveTo(x, y);
+            firstX = x;
+            started = true;
+          } else {
+            ctx.lineTo(x, y);
+          }
+          lastX = x;
+        });
+        if (!started) return;
+
+        ctx.strokeStyle = s.color;
+        ctx.lineWidth = s.width || 1.8;
+        ctx.stroke();
+
+        if (s.fill) {
+          ctx.lineTo(lastX, pad.top + plotH);
+          ctx.lineTo(firstX, pad.top + plotH);
+          ctx.closePath();
+          ctx.fillStyle = s.fill;
+          ctx.fill();
+        }
+      });
+    }
+
+    // Hover crosshair
+    const hi = state.hoverIndex[canvasId];
+    const tip = document.getElementById(tipId);
+    if (hi != null && hi >= 0 && hi < points.length && tip) {
+      const p = points[hi];
+      const hx = xFor(hi);
+      ctx.strokeStyle = "rgba(230, 238, 249, 0.35)";
+      ctx.setLineDash([3, 3]);
+      ctx.beginPath();
+      ctx.moveTo(hx, pad.top);
+      ctx.lineTo(hx, pad.top + plotH);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      const lines = [`<strong>${fmtTime(p.ts)}</strong>`];
+      seriesList.forEach((s) => {
+        const v = p[s.key];
+        const formatted = v == null ? "N/A" : s.fmt ? s.fmt(v) : `${v}`;
+        lines.push(`<span style="color:${s.color}">${s.label}:</span> ${formatted}`);
+      });
+      tip.innerHTML = lines.join("<br>");
+      tip.style.display = "block";
+      const leftPos = hx + 12 + tip.offsetWidth > W ? Math.max(4, hx - tip.offsetWidth - 12) : hx + 12;
+      tip.style.left = `${leftPos}px`;
+      tip.style.top = `10px`;
+    } else if (tip) {
+      tip.style.display = "none";
+    }
+
+    ctx.restore();
+  }
+
+  function renderAllCharts() {
+    const pts = state.history;
+    const latest = pts[pts.length - 1];
+
+    drawChart(
+      "chart-cpu",
+      "tip-cpu",
+      [
+        { key: "cpu_pct", label: "CPU", color: "#22d3ee", fill: "rgba(34, 211, 238, 0.14)", fmt: (v) => `${v.toFixed(1)}%` },
+        { key: "cpu_temp_c", label: "CPU Temp", color: "#f59e0b", fmt: (v) => `${v.toFixed(1)}°C` },
+        { key: "gpu_temp_c", label: "GPU Temp", color: "#a78bfa", fmt: (v) => `${v.toFixed(1)}°C` },
+      ],
+      { fixedMax: 100, unit: "%" }
+    );
+
+    drawChart(
+      "chart-mem",
+      "tip-mem",
+      [
+        { key: "mem_pct", label: "RAM", color: "#34d399", fill: "rgba(52, 211, 153, 0.14)", fmt: (v) => `${v.toFixed(1)}%` },
+        { key: "gpu_pct", label: "GPU", color: "#f59e0b", fmt: (v) => `${v.toFixed(1)}%` },
+        { key: "gpu_mem_pct", label: "VRAM", color: "#fb7185", fmt: (v) => `${v.toFixed(1)}%` },
+      ],
+      { fixedMax: 100, unit: "%" }
+    );
+
+    drawChart(
+      "chart-io",
+      "tip-io",
+      [
+        { key: "net_rx_kbs", label: "Net RX", color: "#22d3ee", fill: "rgba(34, 211, 238, 0.1)", fmt: fmtRate },
+        { key: "net_tx_kbs", label: "Net TX", color: "#a78bfa", fmt: fmtRate },
+        { key: "disk_read_kbs", label: "Disk R", color: "#34d399", fmt: fmtRate },
+        { key: "disk_write_kbs", label: "Disk W", color: "#f59e0b", fmt: fmtRate },
+      ],
+      { minMax: 64, unit: "rate" }
+    );
+
+    drawChart(
+      "chart-pulse",
+      "tip-pulse",
+      [
+        { key: "scans_seen", label: "Scans", color: "#34d399", fmt: (v) => `${v}` },
+        { key: "edr_events", label: "EDR Triggers", color: "#f59e0b", fmt: (v) => `${v}` },
+        { key: "anomalies_seen", label: "Anomalies", color: "#fb7185", fmt: (v) => `${v}` },
+      ],
+      { mode: "bars", minMax: 5, unit: "count" }
+    );
+
+    if (latest) {
+      const cpuPeak = Math.max(...pts.map((p) => p.cpu_pct || 0)).toFixed(1);
+      document.getElementById("stats-cpu").textContent = `Now ${latest.cpu_pct.toFixed(1)}% • Peak ${cpuPeak}%`;
+      document.getElementById("stats-mem").textContent = `RAM ${latest.mem_pct.toFixed(1)}% • Swap ${latest.swap_pct.toFixed(1)}%`;
+      document.getElementById("stats-io").textContent = `RX ${fmtRate(latest.net_rx_kbs)} • W ${fmtRate(latest.disk_write_kbs)}`;
+      const totScans = pts.reduce((a, b) => a + (b.scans_seen || 0), 0);
+      const totEdr = pts.reduce((a, b) => a + (b.edr_events || 0), 0);
+      const totAnom = pts.reduce((a, b) => a + (b.anomalies_seen || 0), 0);
+      document.getElementById("stats-pulse").textContent = `Window: ${totScans} scans • ${totEdr} EDR • ${totAnom} anomalies`;
+    }
+  }
+
+  function wireChartHover(canvasId) {
+    const canvas = document.getElementById(canvasId);
+    if (!canvas) return;
+    canvas.addEventListener("mousemove", (ev) => {
+      const rect = canvas.getBoundingClientRect();
+      const padLeft = 42;
+      const padRight = 12;
+      const plotW = Math.max(10, rect.width - padLeft - padRight);
+      const relX = ev.clientX - rect.left - padLeft;
+      if (relX < 0 || relX > plotW || !state.history.length) {
+        state.hoverIndex[canvasId] = null;
+      } else {
+        const idx = Math.round((relX / plotW) * (state.history.length - 1));
+        state.hoverIndex[canvasId] = Math.max(0, Math.min(state.history.length - 1, idx));
+      }
+      renderAllCharts();
+    });
+    canvas.addEventListener("mouseleave", () => {
+      state.hoverIndex[canvasId] = null;
+      renderAllCharts();
+    });
+  }
+
+  // ---------- Render Live Telemetry Snapshot ----------
+  function renderSnapshot(snap) {
+    if (!snap || !snap.cpu) return;
+    state.latest = snap;
+
+    const host = snap.host || {};
+    document.getElementById("host-meta").textContent =
+      `${host.hostname || "localhost"} • Linux ${host.kernel || ""} (${host.arch || ""}) • ${host.cpu_count || "?"} cores • Up ${fmtUptime(host.uptime_sec)}`;
+
+    // CPU
+    document.getElementById("kpi-cpu").textContent = `${snap.cpu.percent.toFixed(1)}%`;
+    document.getElementById("kpi-cpu-temp").textContent = snap.cpu.temp_c != null ? `${snap.cpu.temp_c.toFixed(1)} °C` : "Temp N/A";
+    document.getElementById("kpi-load").textContent = `Load: ${snap.cpu.load_1m} / ${snap.cpu.load_5m} / ${snap.cpu.load_15m}`;
+
+    const coreBars = document.getElementById("core-bars");
+    const cores = snap.cpu.per_core || [];
+    if (coreBars.childElementCount !== cores.length) {
+      coreBars.innerHTML = cores.map(() => '<div class="core-bar"><span></span></div>').join("");
+    }
+    cores.forEach((pct, i) => {
+      const span = coreBars.children[i]?.firstElementChild;
+      if (span) {
+        span.style.height = `${Math.max(6, Math.min(100, pct))}%`;
+        span.style.background = pct > 85 ? "#fb7185" : pct > 60 ? "#f59e0b" : "#22d3ee";
+      }
+    });
+
+    // Memory
+    const mem = snap.memory;
+    document.getElementById("kpi-mem").textContent = `${mem.percent.toFixed(1)}%`;
+    document.getElementById("kpi-swap").textContent = `Swap: ${mem.swap_percent.toFixed(1)}%`;
+    document.getElementById("kpi-mem-detail").textContent =
+      `${(mem.used_mb / 1024).toFixed(2)} / ${(mem.total_mb / 1024).toFixed(2)} GiB`;
+    document.getElementById("meter-mem").style.width = `${Math.min(100, mem.percent)}%`;
+
+    // GPU
+    const gpu = snap.gpu;
+    if (gpu) {
+      document.getElementById("kpi-gpu").textContent = `${gpu.utilization_pct.toFixed(0)}%`;
+      document.getElementById("kpi-gpu-temp").textContent = `${gpu.temp_c.toFixed(0)} °C`;
+      document.getElementById("kpi-gpu-detail").textContent =
+        `${gpu.name.replace("NVIDIA GeForce ", "")} • ${Math.round(gpu.memory_used_mb)}/${Math.round(gpu.memory_total_mb)} MiB`;
+      document.getElementById("meter-gpu").style.width = `${Math.min(100, gpu.memory_pct)}%`;
+    } else {
+      document.getElementById("kpi-gpu").textContent = "N/A";
+      document.getElementById("kpi-gpu-temp").textContent = "--";
+      document.getElementById("kpi-gpu-detail").textContent = "No NVIDIA GPU detected";
+      document.getElementById("meter-gpu").style.width = "0%";
+    }
+
+    // Disk
+    const disk = snap.disk;
+    document.getElementById("kpi-disk").textContent = `${disk.percent.toFixed(1)}%`;
+    document.getElementById("kpi-disk-free").textContent = `${disk.free_gb.toFixed(1)} GiB free`;
+    document.getElementById("kpi-disk-io").textContent = `R: ${fmtRate(disk.read_kbs)} • W: ${fmtRate(disk.write_kbs)}`;
+    document.getElementById("meter-disk").style.width = `${Math.min(100, disk.percent)}%`;
+
+    // Network
+    const net = snap.network;
+    const combinedNet = (net.rx_kbs || 0) + (net.tx_kbs || 0);
+    document.getElementById("kpi-net").textContent = fmtRate(combinedNet);
+    document.getElementById("kpi-net-ifaces").textContent = `${(net.interfaces || []).length} ifaces`;
+    document.getElementById("kpi-net-detail").textContent = `RX: ${fmtRate(net.rx_kbs)} • TX: ${fmtRate(net.tx_kbs)}`;
+    document.getElementById("kpi-net-totals").textContent = `Session RX ${net.rx_total_mb} MB • TX ${net.tx_total_mb} MB`;
+
+    // Sentinel Posture
+    const ssum = snap.sentinel_summary || {};
+    const b = snap.bridge || {};
+    const statusText = b.status?.last_scan_health || ssum.last_healer_status || "ACTIVE";
+    const postureEl = document.getElementById("kpi-sentinel-state");
+    postureEl.textContent = statusText;
+    postureEl.style.color =
+      statusText.includes("HEALTHY") ? "#34d399" :
+      statusText.includes("ANOMAL") ? "#f59e0b" : "#e6eef9";
+
+    document.getElementById("kpi-bridge-tag").textContent = b.connected ? `Bridge: ${b.source === "systemd-bridge" ? "Live" : "Snapshot"}` : "Bridge: User-Space";
+    document.getElementById("kpi-website-state").textContent = `Website Sentinel: ${ssum.last_website_status || "Monitoring"}`;
+    const ec = snap.event_counts_1h || {};
+    document.getElementById("kpi-events-1h").textContent = `1h Events: ${ec.total || 0} (${ec.warn || 0} warn, ${ec.alert || 0} alert)`;
+
+    // Services & Ollama
+    renderServices(snap.services || [], snap.ollama || {});
+    renderProcesses(snap.processes || []);
+    renderBridge(b);
+  }
+
+  function renderServices(services, ollama) {
+    const wrap = document.getElementById("service-list");
+    wrap.innerHTML = services
+      .map((s) => {
+        const cls = s.active_state === "active" ? "svc-active" : s.active_state === "failed" ? "svc-failed" : "svc-inactive";
+        const pidTxt = s.pid ? ` #${s.pid}` : "";
+        return `
+          <div class="svc-row">
+            <span class="svc-name" title="${s.name} (${s.scope})">${s.name}</span>
+            <span class="svc-state ${cls}">${s.active_state}/${s.sub_state}${pidTxt}</span>
+          </div>`;
+      })
+      .join("");
+
+    const opill = document.getElementById("ollama-pill");
+    if (ollama.reachable) {
+      opill.className = "pill pill-lock";
+      opill.textContent = `Ollama: ${(ollama.installed_models || []).length} models`;
+    } else {
+      opill.className = "pill pill-muted";
+      opill.textContent = "Ollama: Offline";
+    }
+
+    const mwrap = document.getElementById("ollama-models");
+    const installed = ollama.installed_models || [];
+    const runningNames = new Set((ollama.running_models || []).map((m) => m.name));
+    mwrap.innerHTML = installed
+      .map((m) => {
+        const activeMark = runningNames.has(m.name) ? " ● ACTIVE" : "";
+        return `<span class="model-chip">${m.name} (${m.size_gb}GB${activeMark})</span>`;
+      })
+      .join("");
+  }
+
+  function renderProcesses(procs) {
+    const tbody = document.getElementById("proc-tbody");
+    tbody.innerHTML = procs
+      .map(
+        (p) => `
+        <tr>
+          <td>${p.pid}</td>
+          <td title="${p.command}">${p.command}</td>
+          <td>${p.user}</td>
+          <td>${p.cpu_pct.toFixed(1)}%</td>
+          <td>${p.mem_pct.toFixed(1)}%</td>
+        </tr>`
+      )
+      .join("");
+  }
+
+  function renderBridge(bridge) {
+    const pill = document.getElementById("bridge-status-pill");
+    const body = document.getElementById("bridge-body");
+
+    if (!bridge || !bridge.connected || !bridge.status) {
+      pill.className = "pill pill-muted";
+      pill.textContent = "USER-SPACE MODE";
+      body.innerHTML = `
+        <div class="bridge-note">
+          Sentinel Console is running in <strong>zero-touch user-space mode</strong> (live host metrics, GPU, Ollama, systemd, and real-time <code>journalctl</code> reports require no root privileges).
+          <br><br>
+          To also display root-protected <code>/var/lib/sentinel-healer</code> telemetry (Vault count, SHA-256 Forensic Ledger verification, Pending AI Advice, and API quota), capture an on-demand snapshot or install Sentinel Console's optional read-only local bridge.
+          <div class="bridge-btn-row">
+            <button class="ctrl-btn btn-primary" data-quick-action="deep-snapshot" type="button">Capture Deep Snapshot</button>
+            <button class="ctrl-btn" data-quick-action="install-bridge" type="button">Install Read-Only Bridge</button>
+          </div>
+        </div>`;
+      body.querySelectorAll("[data-quick-action]").forEach((btn) => {
+        btn.addEventListener("click", () => triggerActionById(btn.getAttribute("data-quick-action")));
+      });
+      return;
+    }
+
+    pill.className = bridge.stale ? "pill pill-warn" : "pill pill-lock";
+    pill.textContent = bridge.source === "systemd-bridge"
+      ? `LIVE BRIDGE (${Math.round(bridge.age_sec || 0)}s ago)`
+      : `SNAPSHOT (${Math.round(bridge.age_sec || 0)}s ago)`;
+
+    const st = bridge.status;
+    const ledger = st.forensic_ledger || {};
+    const advice = bridge.advice || [];
+
+    body.innerHTML = `
+      <div class="bridge-grid">
+        <div class="bridge-stat">
+          <div class="bridge-stat-k">Last Scan Health</div>
+          <div class="bridge-stat-v">${st.last_scan_health || "UNKNOWN"}</div>
+        </div>
+        <div class="bridge-stat">
+          <div class="bridge-stat-k">Forensic Ledger</div>
+          <div class="bridge-stat-v" style="color:${ledger.valid ? "#34d399" : "#fb7185"}">${ledger.valid ? "VERIFIED" : "CHECK"} (${ledger.entries ?? 0})</div>
+        </div>
+        <div class="bridge-stat">
+          <div class="bridge-stat-k">Golden-Master Vault</div>
+          <div class="bridge-stat-v">${st.vault_snapshot_count ?? 0} snapshots</div>
+        </div>
+        <div class="bridge-stat">
+          <div class="bridge-stat-k">Pending AI Advice</div>
+          <div class="bridge-stat-v" style="color:${(st.pending_advice_count || 0) > 0 ? "#f59e0b" : "#34d399"}">${st.pending_advice_count ?? 0} items</div>
+        </div>
+        <div class="bridge-stat">
+          <div class="bridge-stat-k">Local Ollama Today</div>
+          <div class="bridge-stat-v">${st.local_ollama_calls || "0 ($0.00)"}</div>
+        </div>
+        <div class="bridge-stat">
+          <div class="bridge-stat-k">Cloud Fallback Quota</div>
+          <div class="bridge-stat-v">${st.cloud_fallback_calls || "0 / 10"}</div>
+        </div>
+      </div>
+      ${advice.length ? `<div class="bridge-note" style="margin-top:0.55rem"><strong>Pending AI Advice (${advice.length}):</strong><br>${advice.slice(0, 3).map((a) => `#${a.index || "?"} [${a.severity || "info"}] ${a.root_cause || a.summary || "Review via terminal"}`).join("<br>")}</div>` : ""}
+      <div class="bridge-btn-row">
+        <button class="ctrl-btn" data-quick-action="deep-snapshot" type="button">Refresh Snapshot</button>
+      </div>
+    `;
+    body.querySelectorAll("[data-quick-action]").forEach((btn) => {
+      btn.addEventListener("click", () => triggerActionById(btn.getAttribute("data-quick-action")));
+    });
+  }
+
+  // ---------- Running Activity Feed ----------
+  function renderEvents() {
+    const srcFilter = document.getElementById("filter-source").value;
+    const sevFilter = document.getElementById("filter-severity").value;
+    const q = document.getElementById("filter-search").value.trim().toLowerCase();
+
+    const filtered = state.events.filter((e) => {
+      if (srcFilter !== "all" && e.source !== srcFilter) return false;
+      if (sevFilter !== "all" && e.severity !== sevFilter) return false;
+      if (q && !`${e.title} ${e.message} ${e.category} ${e.source}`.toLowerCase().includes(q)) return false;
+      return true;
+    });
+
+    const container = document.getElementById("event-feed");
+    if (!filtered.length) {
+      container.innerHTML = '<div class="empty-state">No matching report entries in current filter.</div>';
+      return;
+    }
+
+    container.innerHTML = filtered
+      .slice(0, 200)
+      .map((e) => {
+        const sev = ["ok", "info", "warn", "alert"].includes(e.severity) ? e.severity : "info";
+        return `
+          <div class="event-row sev-${sev}">
+            <span class="ev-time">${fmtTime(e.ts)}</span>
+            <span class="ev-sev ${sev}">${sev}</span>
+            <span class="ev-src" title="${e.source}">${e.source}</span>
+            <div class="ev-body">
+              <span class="ev-title">${escapeHtml(e.title)}</span>
+              <span class="ev-msg">${escapeHtml(e.message)}</span>
+            </div>
+          </div>`;
+      })
+      .join("");
+  }
+
+  function escapeHtml(str) {
+    return String(str || "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  // ---------- Command Deck & Terminal Launcher ----------
+  function renderActions() {
+    const deck = document.getElementById("action-deck");
+    const groups = new Map();
+    state.actions.forEach((a) => {
+      if (!groups.has(a.category)) groups.set(a.category, []);
+      groups.get(a.category).push(a);
+    });
+
+    deck.innerHTML = "";
+    groups.forEach((items, cat) => {
+      const section = document.createElement("div");
+      section.innerHTML = `<h3 class="action-cat-title">${escapeHtml(cat)}</h3><div class="action-grid"></div>`;
+      const grid = section.querySelector(".action-grid");
+
+      items.forEach((a) => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = `action-btn${a.confirm ? " needs-confirm" : ""}`;
+        btn.title = a.command;
+        btn.innerHTML = `
+          <div class="action-btn-top">
+            <span class="action-badge">${escapeHtml(a.badge || "RUN")}</span>
+            <span class="action-root">${a.requires_root ? "pkexec" : "user"}</span>
+          </div>
+          <div class="action-label">${escapeHtml(a.label)}</div>
+          <div class="action-desc">${escapeHtml(a.description)}</div>
+        `;
+        btn.addEventListener("click", () => handleActionClick(a));
+        grid.appendChild(btn);
+      });
+      deck.appendChild(section);
+    });
+  }
+
+  function triggerActionById(actionId) {
+    const act = state.actions.find((a) => a.id === actionId);
+    if (act) handleActionClick(act);
+  }
+
+  function handleActionClick(action) {
+    if (action.confirm) {
+      state.pendingAction = action;
+      document.getElementById("modal-title").textContent = `Confirm: ${action.label}`;
+      document.getElementById("modal-desc").textContent = action.description;
+      document.getElementById("modal-cmd").textContent = action.command;
+      document.getElementById("confirm-modal").classList.remove("hidden");
+      return;
+    }
+    executeAction(action);
+  }
+
+  async function executeAction(action) {
+    try {
+      const res = await apiPost(`/api/v1/actions/${encodeURIComponent(action.id)}/launch`, {});
+      toast(`Launched "${res.label}" in ${res.terminal} (PID ${res.pid})`);
+    } catch (err) {
+      toast(`Failed to launch "${action.label}": ${err.message}`, true);
+    }
+  }
+
+  // ---------- Data Loading & SSE Live Stream ----------
+  async function loadHistory() {
+    try {
+      const data = await apiGet(`/api/v1/telemetry/history?window=${state.windowSec}&max_points=320`);
+      state.history = data.points || [];
+      renderAllCharts();
+    } catch (err) {
+      console.error("History load error:", err);
+    }
+  }
+
+  async function loadInitialData() {
+    try {
+      const [current, hist, evs, acts] = await Promise.all([
+        apiGet("/api/v1/telemetry/current"),
+        apiGet(`/api/v1/telemetry/history?window=${state.windowSec}&max_points=320`),
+        apiGet("/api/v1/events?limit=200"),
+        apiGet("/api/v1/actions"),
+      ]);
+      state.history = hist.points || [];
+      state.events = evs.events || [];
+      state.actions = acts.actions || [];
+      renderActions();
+      renderSnapshot(current);
+      renderEvents();
+      renderAllCharts();
+    } catch (err) {
+      toast(`Initial sync error: ${err.message}`, true);
+    }
+  }
+
+  function connectSSE() {
+    if (state.sse) state.sse.close();
+    const badge = document.getElementById("stream-badge");
+    const sse = new EventSource("/api/v1/stream");
+    state.sse = sse;
+
+    sse.onopen = () => {
+      badge.className = "pill pill-live";
+      badge.innerHTML = '<span class="dot"></span>LIVE STREAM';
+    };
+
+    sse.onerror = () => {
+      badge.className = "pill pill-warn";
+      badge.innerHTML = '<span class="dot"></span>RECONNECTING';
+    };
+
+    sse.addEventListener("telemetry", (ev) => {
+      if (state.paused) return;
+      try {
+        const snap = JSON.parse(ev.data);
+        renderSnapshot(snap);
+
+        const gpu = snap.gpu || {};
+        const pulse = snap.pulse || {};
+        state.history.push({
+          ts: snap.ts,
+          cpu_pct: snap.cpu.percent,
+          load_1m: snap.cpu.load_1m,
+          mem_pct: snap.memory.percent,
+          mem_used_mb: snap.memory.used_mb,
+          swap_pct: snap.memory.swap_percent,
+          disk_pct: snap.disk.percent,
+          disk_read_kbs: snap.disk.read_kbs,
+          disk_write_kbs: snap.disk.write_kbs,
+          net_rx_kbs: snap.network.rx_kbs,
+          net_tx_kbs: snap.network.tx_kbs,
+          gpu_pct: gpu.utilization_pct ?? null,
+          gpu_mem_pct: gpu.memory_pct ?? null,
+          gpu_temp_c: gpu.temp_c ?? null,
+          cpu_temp_c: snap.cpu.temp_c ?? null,
+          anomalies_seen: pulse.anomalies_seen || 0,
+          edr_events: pulse.edr_events || 0,
+          scans_seen: pulse.scans_seen || 0,
+        });
+
+        const cutoff = snap.ts - state.windowSec;
+        while (state.history.length > 2 && state.history[0].ts < cutoff) {
+          state.history.shift();
+        }
+        renderAllCharts();
+      } catch (err) {
+        console.error("SSE telemetry parse error:", err);
+      }
+    });
+
+    sse.addEventListener("event", (ev) => {
+      if (state.paused) return;
+      try {
+        const item = JSON.parse(ev.data);
+        state.events.unshift(item);
+        if (state.events.length > 400) state.events.pop();
+        renderEvents();
+      } catch (err) {
+        console.error("SSE event parse error:", err);
+      }
+    });
+  }
+
+  // ---------- Controls Wiring ----------
+  document.querySelectorAll(".seg-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll(".seg-btn").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      state.windowSec = Number(btn.getAttribute("data-window") || 300);
+      loadHistory();
+    });
+  });
+
+  document.getElementById("pause-btn").addEventListener("click", (ev) => {
+    state.paused = !state.paused;
+    const btn = ev.currentTarget;
+    btn.textContent = state.paused ? "Resume Feed" : "Pause Feed";
+    btn.classList.toggle("paused", state.paused);
+    const badge = document.getElementById("stream-badge");
+    if (state.paused) {
+      badge.className = "pill pill-warn";
+      badge.innerHTML = '<span class="dot"></span>PAUSED';
+    } else {
+      badge.className = "pill pill-live";
+      badge.innerHTML = '<span class="dot"></span>LIVE STREAM';
+      loadHistory();
+    }
+  });
+
+  document.getElementById("export-btn").addEventListener("click", () => {
+    const payload = {
+      exported_at: new Date().toISOString(),
+      window_sec: state.windowSec,
+      latest: state.latest,
+      history_points: state.history.length,
+      history: state.history,
+      events: state.events.slice(0, 200),
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `sentinel-console-report-${Date.now()}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    toast("Exported local telemetry JSON report.");
+  });
+
+  ["filter-source", "filter-severity", "filter-search"].forEach((id) => {
+    document.getElementById(id).addEventListener("input", renderEvents);
+    document.getElementById(id).addEventListener("change", renderEvents);
+  });
+
+  const closeModal = () => {
+    state.pendingAction = null;
+    document.getElementById("confirm-modal").classList.add("hidden");
+  };
+  document.getElementById("modal-close").addEventListener("click", closeModal);
+  document.getElementById("modal-cancel").addEventListener("click", closeModal);
+  document.getElementById("modal-confirm").addEventListener("click", () => {
+    const act = state.pendingAction;
+    closeModal();
+    if (act) executeAction(act);
+  });
+
+  ["chart-cpu", "chart-mem", "chart-io", "chart-pulse"].forEach(wireChartHover);
+  window.addEventListener("resize", renderAllCharts);
+
+  loadInitialData().then(connectSSE);
+})();
