@@ -94,6 +94,7 @@ def default_actions(sentinel_stack_dir: Path, console_repo_dir: Path, local_cach
             category="Diagnostics",
             description="Run an immediate SFTP integrity verification against fritbjornlabs.com.",
             command=(
+                f"set -a && [ -f .env ] && . ./.env; set +a; "
                 f"{shlex.quote(sdir + '/website-sentinel-agent/venv/bin/python')} "
                 f"{shlex.quote(sdir + '/website-sentinel-agent/sentinel_agent.py')} --scan"
             ),
