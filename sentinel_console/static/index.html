@@ -29,6 +29,7 @@
         <button class="seg-btn" data-window="3600">1h</button>
         <button class="seg-btn" data-window="21600">6h</button>
       </div>
+      <button id="cooldown-btn" class="ctrl-btn ctrl-cooldown" type="button" title="Toggle Sentinel Stack AI Advisor cooldown ON/OFF and set duration">AI Cooldown: --</button>
       <button id="pause-btn" class="ctrl-btn" type="button">Pause Feed</button>
       <button id="export-btn" class="ctrl-btn" type="button">Export JSON</button>
       <a class="ctrl-btn ctrl-link" href="/api/v1/openapi.json" target="_blank" rel="noopener">API Schema</a>
@@ -279,6 +280,71 @@
       <div class="modal-actions">
         <button id="modal-cancel" class="ctrl-btn" type="button">Cancel</button>
         <button id="modal-confirm" class="ctrl-btn btn-primary" type="button">Launch Terminal &rarr;</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- AI Advisor Cooldown Control Modal -->
+  <div id="cooldown-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="cooldown-modal-title">
+    <div class="modal-card">
+      <div class="modal-head">
+        <div class="cooldown-head-group">
+          <h3 id="cooldown-modal-title">AI Advisor Cooldown</h3>
+          <span id="cooldown-live-pill" class="pill pill-muted">UNKNOWN</span>
+        </div>
+        <button id="cooldown-modal-close" class="icon-btn" type="button" aria-label="Close">&times;</button>
+      </div>
+      <p class="modal-desc">
+        Toggle Sentinel Stack's per-anomaly AI Advisor cooldown ON or OFF and configure its duration.
+        When <strong>OFF</strong>, local Ollama (<code>$0.00</code>) evaluates unresolved anomalies immediately; cloud Gemini fallback remains protected by severity, confidence, and daily quota limits.
+      </p>
+
+      <div class="cooldown-panel">
+        <label class="toggle-row" for="cooldown-enabled-input">
+          <div>
+            <div class="toggle-title">Enable Per-Anomaly Cooldown</div>
+            <div class="toggle-sub">Skips repeat AI consultations for the same anomaly during the cooldown window</div>
+          </div>
+          <span class="switch">
+            <input id="cooldown-enabled-input" type="checkbox">
+            <span class="switch-slider"></span>
+          </span>
+        </label>
+
+        <div id="cooldown-time-box" class="cooldown-time-box">
+          <div class="cooldown-time-head">
+            <label for="cooldown-duration-val">Cooldown Duration</label>
+            <span id="cooldown-calc-label" class="cooldown-calc">= 21,600s (6h)</span>
+          </div>
+          <div class="cooldown-input-row">
+            <input id="cooldown-duration-val" type="number" min="0" max="604800" step="1" value="6" aria-label="Cooldown duration value">
+            <select id="cooldown-duration-unit" aria-label="Cooldown duration unit">
+              <option value="seconds">Seconds</option>
+              <option value="minutes">Minutes</option>
+              <option value="hours" selected>Hours</option>
+            </select>
+          </div>
+          <div class="cooldown-presets" role="group" aria-label="Cooldown duration presets">
+            <button class="preset-chip" type="button" data-seconds="300">5m</button>
+            <button class="preset-chip" type="button" data-seconds="900">15m</button>
+            <button class="preset-chip" type="button" data-seconds="1800">30m</button>
+            <button class="preset-chip" type="button" data-seconds="3600">1h</button>
+            <button class="preset-chip" type="button" data-seconds="10800">3h</button>
+            <button class="preset-chip" type="button" data-seconds="21600">6h</button>
+            <button class="preset-chip" type="button" data-seconds="43200">12h</button>
+            <button class="preset-chip" type="button" data-seconds="86400">24h</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="modal-cmd-wrap">
+        <div class="modal-cmd-label">Privileged Update Command (pkexec &bull; restarts sentinel-healer.service)</div>
+        <pre><code id="cooldown-cmd-preview"></code></pre>
+      </div>
+
+      <div class="modal-actions">
+        <button id="cooldown-cancel-btn" class="ctrl-btn" type="button">Cancel</button>
+        <button id="cooldown-apply-btn" class="ctrl-btn btn-primary" type="button">Apply &amp; Restart Healer &rarr;</button>
       </div>
     </div>
   </div>

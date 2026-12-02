@@ -95,6 +95,8 @@ All endpoints are strictly local (`http://127.0.0.1:8787`). Inspect the live mac
 | `GET` | `/api/v1/events?limit=150&source=all&severity=all&q=` | Running-style structured reports from `sentinel-healer`, `website-sentinel`, and operator launches |
 | `GET` | `/api/v1/stream` | Server-Sent Events (SSE) real-time push stream (`event: telemetry`, `event: event`) |
 | `GET` | `/api/v1/bridge` | Read-only Sentinel Stack deep bridge snapshot & freshness metadata |
+| `GET` | `/api/v1/ai-advisor/cooldown` | Current detected AI Advisor cooldown state (`enabled`, `seconds`, `source`) |
+| `POST` | `/api/v1/ai-advisor/cooldown` | Toggle AI Advisor cooldown ON/OFF and set duration via `pkexec` (requires `X-Console-Token` header) |
 | `GET` | `/api/v1/actions` | Registered interactive terminal action catalog |
 | `POST` | `/api/v1/actions/{id}/launch` | Launch a registered command in a local desktop terminal (requires `X-Console-Token` header) |
 

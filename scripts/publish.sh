@@ -9,7 +9,7 @@ if [ ! -x "${PYTHON_SFTP}" ]; then
 fi
 
 echo "==> Running Sentinel Console test suite..."
-python3 -m unittest discover -s "${REPO_DIR}/tests" -v
+(cd "${REPO_DIR}" && python3 -m unittest discover -s tests -v)
 
 if [ "${1:-}" = "--test-only" ]; then
     exit 0

@@ -134,6 +134,7 @@
                         </p>
                         <ul class="check-list gold">
                             <li>Pre-wired Sentinel Stack actions (<code>status</code>, <code>advice</code>, <code>verify-ledger</code>, <code>sync-status</code>, <code>scan</code>, <code>website-scan</code>, <code>brain</code>, <code>ollama</code>)</li>
+                            <li><strong>AI Advisor Cooldown Control</strong>: Live top-bar &amp; Command Deck button to toggle per-anomaly cooldown ON/OFF and set custom duration/presets via <code>pkexec</code></li>
                             <li>Confirmation modal showing the exact command before sensitive launches</li>
                             <li>Preserves desktop <code>pkexec</code> prompts, interactive approvals &amp; scrollback after exit</li>
                             <li>Add your own buttons cleanly in <code>~/.config/sentinel-console/actions.json</code></li>
@@ -226,6 +227,11 @@
                             <td><code>GET</code></td>
                             <td><code>/api/v1/bridge</code></td>
                             <td>Sanitized Sentinel Stack deep snapshot (vault count, forensic ledger integrity, pending advice, AI quota)</td>
+                        </tr>
+                        <tr>
+                            <td><code>GET / POST</code></td>
+                            <td><code>/api/v1/ai-advisor/cooldown</code></td>
+                            <td>Read detected AI Advisor cooldown state or toggle ON/OFF &amp; set custom duration via <code>pkexec</code> (requires <code>X-Console-Token</code>)</td>
                         </tr>
                         <tr>
                             <td><code>GET</code></td>

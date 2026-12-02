@@ -15,6 +15,7 @@ from .storage import TelemetryStore
 ANOMALY_COUNT_RE = re.compile(r"detected\s+(\d+)\s+anomal", re.IGNORECASE)
 WEBSITE_OK_RE = re.compile(r"\[OK\]\s+Integrity verified\s*\(([^)]+)\)", re.IGNORECASE)
 SENTINEL_PREFIX_RE = re.compile(r"^\[[^\]]+\]\s+\[[^\]]+\]\s+\[([A-Z]+)\]\s+(.*)$")
+AI_COOLDOWN_INIT_RE = re.compile(r"ai advisor initialized successfully.*cooldown:\s*(disabled|(\d+)s)", re.IGNORECASE)
 
 
 def parse_sentinel_log_line(
@@ -107,6 +108,16 @@ def parse_sentinel_log_line(
             severity = "info" if level == "INFO" else "warn"
             category = "ai_advisor"
             title = "Hybrid AI Advisor"
+            cm = AI_COOLDOWN_INIT_RE.search(body)
+            if cm:
+                cd_token = cm.group(1).lower()
+                if cd_token == "disabled":
+                    details["ai_cooldown_enabled"] = False
+                    details["ai_cooldown_seconds"] = 0
+                else:
+                    cd_secs = int(cm.group(2))
+                    details["ai_cooldown_enabled"] = cd_secs > 0
+                    details["ai_cooldown_seconds"] = cd_secs
         elif any(k in low for k in ("off-box", "telegram", "webhook", "ntfy", "syslog")):
             severity = "info" if level == "INFO" else "warn"
             category = "alerting"
@@ -160,6 +171,9 @@ class JournalWatcher:
             "last_website_message": "",
             "last_edr_ts": None,
             "total_edr_triggers_session": 0,
+            "ai_cooldown_enabled": None,
+            "ai_cooldown_seconds": None,
+            "ai_cooldown_ts": None,
         }
 
     def start(self) -> None:
@@ -257,6 +271,11 @@ class JournalWatcher:
         ts = parsed["ts"]
         with self._summary_lock:
             if src == "sentinel-healer":
+                if cat == "ai_advisor" and "ai_cooldown_enabled" in parsed.get("details", {}):
+                    if self._summary["ai_cooldown_ts"] is None or ts >= self._summary["ai_cooldown_ts"]:
+                        self._summary["ai_cooldown_ts"] = ts
+                        self._summary["ai_cooldown_enabled"] = bool(parsed["details"]["ai_cooldown_enabled"])
+                        self._summary["ai_cooldown_seconds"] = int(parsed["details"].get("ai_cooldown_seconds", 0))
                 if cat == "edr":
                     if self._summary["last_edr_ts"] is None or ts >= self._summary["last_edr_ts"]:
                         self._summary["last_edr_ts"] = ts

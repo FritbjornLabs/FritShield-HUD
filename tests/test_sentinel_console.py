@@ -12,6 +12,7 @@ import urllib.request
 from pathlib import Path
 
 from bridge.sentinel_console_bridge import sanitize_advice
+from bridge.sentinel_cooldown_ctl import update_cooldown_config
 from sentinel_console.actions import ActionRegistry, ConsoleAction
 from sentinel_console.bridge_client import BridgeClient
 from sentinel_console.config import ConsoleConfig, validate_loopback_host
@@ -146,6 +147,26 @@ class TestJournalParser(unittest.TestCase):
             )
         )
 
+        # AI Advisor startup log cooldown parsing (disabled vs enabled)
+        ai_off = parse_sentinel_log_line(
+            "[2026-12-02 16:55:09] [sentinel-agent] [INFO] AI Advisor initialized successfully (provider: 'ollama_first', ollama: 'gemma4-smart', cloud fallback: True, cooldown: disabled, daily cloud cap: 10).",
+            source="sentinel-healer",
+            ts=now,
+        )
+        assert ai_off is not None
+        self.assertEqual(ai_off["category"], "ai_advisor")
+        self.assertFalse(ai_off["details"]["ai_cooldown_enabled"])
+        self.assertEqual(ai_off["details"]["ai_cooldown_seconds"], 0)
+
+        ai_on = parse_sentinel_log_line(
+            "[2026-12-02 17:00:00] [sentinel-agent] [INFO] AI Advisor initialized successfully (provider: 'ollama_first', ollama: 'gemma4-smart', cloud fallback: True, cooldown: 3600s, daily cloud cap: 10).",
+            source="sentinel-healer",
+            ts=now,
+        )
+        assert ai_on is not None
+        self.assertTrue(ai_on["details"]["ai_cooldown_enabled"])
+        self.assertEqual(ai_on["details"]["ai_cooldown_seconds"], 3600)
+
 
 class TestBridgeAndActions(unittest.TestCase):
     def test_bridge_precedence_and_sanitization(self) -> None:
@@ -195,6 +216,42 @@ class TestBridgeAndActions(unittest.TestCase):
             self.assertIn("echo hello-sentinel", script)
             self.assertIn("Press Enter to close", script)
 
+    def test_cooldown_helper_updates_config_atomically_and_validates(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            cfg_path = Path(td) / "sentinel_config.json"
+            cfg_path.write_text(
+                json.dumps(
+                    {
+                        "global": {"interval_seconds": 300},
+                        "ai_advisor": {
+                            "enabled": True,
+                            "cooldown_enabled": False,
+                            "cooldown_seconds_per_anomaly": 21600,
+                        },
+                    }
+                )
+            )
+            res = update_cooldown_config(cfg_path, enabled=True, seconds=1800)
+            self.assertTrue(res["cooldown_enabled"])
+            self.assertEqual(res["cooldown_seconds"], 1800)
+            self.assertTrue(res["effective_cooldown_enabled"])
+            self.assertTrue(Path(res["backup_path"]).is_file())
+
+            updated = json.loads(cfg_path.read_text(encoding="utf-8"))
+            self.assertEqual(updated["global"]["interval_seconds"], 300)
+            self.assertTrue(updated["ai_advisor"]["cooldown_enabled"])
+            self.assertEqual(updated["ai_advisor"]["cooldown_seconds_per_anomaly"], 1800)
+            self.assertEqual(cfg_path.stat().st_mode & 0o777, 0o600)
+
+            res_off = update_cooldown_config(cfg_path, enabled=False, seconds=900)
+            self.assertFalse(res_off["effective_cooldown_enabled"])
+            self.assertEqual(res_off["effective_cooldown_seconds"], 0)
+
+            with self.assertRaises(ValueError):
+                update_cooldown_config(cfg_path, enabled=True, seconds=-10)
+            with self.assertRaises(ValueError):
+                update_cooldown_config(cfg_path, enabled=True, seconds=9999999)
+
 
 class TestLocalAPIServer(unittest.TestCase):
     def test_http_api_and_security_controls(self) -> None:
@@ -217,20 +274,29 @@ class TestLocalAPIServer(unittest.TestCase):
                 self.assertTrue(health["ok"])
                 self.assertTrue(health["local_only"])
 
-                # 2. Index HTML injects per-session CSRF token
+                # 2. Index HTML injects per-session CSRF token and cooldown controls
                 with urllib.request.urlopen(f"{base}/", timeout=3) as resp:
                     html = resp.read().decode("utf-8")
                 self.assertIn(runtime.api_token, html)
+                self.assertIn("cooldown-btn", html)
+                self.assertIn("cooldown-modal", html)
 
-                # 3. Telemetry & OpenAPI endpoints
+                # 3. Telemetry, Cooldown & OpenAPI endpoints
                 with urllib.request.urlopen(f"{base}/api/v1/telemetry/current", timeout=3) as resp:
                     snap = json.loads(resp.read().decode("utf-8"))
                 self.assertIn("cpu", snap)
                 self.assertIn("memory", snap)
+                self.assertIn("ai_cooldown", snap)
+
+                with urllib.request.urlopen(f"{base}/api/v1/ai-advisor/cooldown", timeout=3) as resp:
+                    cd_state = json.loads(resp.read().decode("utf-8"))
+                self.assertIn("known", cd_state)
+                self.assertIn("helper_path", cd_state)
 
                 with urllib.request.urlopen(f"{base}/api/v1/openapi.json", timeout=3) as resp:
                     spec = json.loads(resp.read().decode("utf-8"))
                 self.assertIn("/api/v1/stream", spec["paths"])
+                self.assertIn("/api/v1/ai-advisor/cooldown", spec["paths"])
 
                 # 4. POST without token is rejected with 401
                 req_no_tok = urllib.request.Request(
@@ -273,6 +339,47 @@ class TestLocalAPIServer(unittest.TestCase):
                 with self.assertRaises(urllib.error.HTTPError) as ctx2:
                     urllib.request.urlopen(req_evil, timeout=3)
                 self.assertEqual(ctx2.exception.code, 403)
+
+                # 7. AI Cooldown POST requires token, validates inputs, and supports dry_run
+                req_cd_no_tok = urllib.request.Request(
+                    f"{base}/api/v1/ai-advisor/cooldown",
+                    data=b'{"enabled": true, "seconds": 1800, "dry_run": true}',
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with self.assertRaises(urllib.error.HTTPError) as ctx3:
+                    urllib.request.urlopen(req_cd_no_tok, timeout=3)
+                self.assertEqual(ctx3.exception.code, 401)
+
+                req_cd_bad = urllib.request.Request(
+                    f"{base}/api/v1/ai-advisor/cooldown",
+                    data=b'{"enabled": true, "seconds": -5, "dry_run": true}',
+                    headers={
+                        "Content-Type": "application/json",
+                        "X-Console-Token": runtime.api_token,
+                        "Origin": base,
+                    },
+                    method="POST",
+                )
+                with self.assertRaises(urllib.error.HTTPError) as ctx4:
+                    urllib.request.urlopen(req_cd_bad, timeout=3)
+                self.assertEqual(ctx4.exception.code, 400)
+
+                req_cd_ok = urllib.request.Request(
+                    f"{base}/api/v1/ai-advisor/cooldown",
+                    data=b'{"enabled": true, "seconds": 1800, "dry_run": true}',
+                    headers={
+                        "Content-Type": "application/json",
+                        "X-Console-Token": runtime.api_token,
+                        "Origin": base,
+                    },
+                    method="POST",
+                )
+                with urllib.request.urlopen(req_cd_ok, timeout=3) as resp:
+                    cd_res = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(cd_res["ok"])
+                self.assertTrue(cd_res["dry_run"])
+                self.assertIn("--enabled true --seconds 1800", cd_res["command"])
             finally:
                 server.shutdown()
                 server.server_close()
