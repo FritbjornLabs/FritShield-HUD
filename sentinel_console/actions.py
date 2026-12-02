@@ -227,6 +227,17 @@ def default_actions(sentinel_stack_dir: Path, console_repo_dir: Path, local_cach
             cwd=cdir,
             badge="SETUP",
         ),
+        ConsoleAction(
+            id="install-webapp",
+            label="Install Desktop Web App",
+            category="Governance",
+            description="Create custom Sentinel Console icons, App Menu entry, and clickable Desktop shortcut opening in an adjustable standalone window.",
+            command=f"{shlex.quote(cdir + '/install-webapp.sh')}",
+            requires_root=False,
+            confirm=False,
+            cwd=cdir,
+            badge="WEBAPP",
+        ),
     ]
 
 

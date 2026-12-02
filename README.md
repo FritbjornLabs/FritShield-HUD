@@ -60,12 +60,27 @@ cd sentinel-console
 
 This installs:
 - `~/.local/bin/sentinel-console` (CLI server launcher)
-- `~/.local/bin/sentinel-console-ui` (opens `http://127.0.0.1:8787/` in your browser)
+- `~/.local/bin/sentinel-console-ui` & `~/.local/bin/sentinel-console-app` (opens `http://127.0.0.1:8787/` in its own standalone adjustable web-app window)
 - `~/.config/systemd/user/sentinel-console.service` (enabled & started immediately)
-- `~/.local/share/applications/sentinel-console.desktop` (desktop app launcher)
+- Custom Sentinel Console icons (`~/.local/share/icons/hicolor/.../sentinel-console.{svg,png}`)
+- `~/.local/share/applications/sentinel-console.desktop` (App Menu launcher)
 - `~/.config/sentinel-console/actions.json` (editable custom command buttons)
 
-Open the HUD anytime at:
+### 2b. Optional: Install as a Desktop Web App (Icon + Clickable Desktop Link + Adjustable Window)
+
+To install a clickable Desktop shortcut icon & App Menu entry that opens Sentinel Console as its own standalone, resizable desktop web-app window (no browser tabs or address bar, custom dock icon, remembers your resized window dimensions):
+
+```bash
+./install-webapp.sh
+```
+
+Useful options:
+- `./install-webapp.sh --launch` — install and immediately open the web-app window
+- `./install-webapp.sh --size 1100x760` — specify a custom window size
+- `./install-webapp.sh --no-desktop` — App Menu icon only (skip Desktop shortcut)
+- `./install-webapp.sh --uninstall` — remove desktop web-app icon, shortcut link, and isolated app profile
+
+You can still open the exact same local web page anytime in a normal browser tab (`sentinel-console-ui --browser`) or at:
 
 ```text
 http://127.0.0.1:8787/

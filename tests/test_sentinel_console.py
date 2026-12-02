@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
 import tempfile
 import threading
 import time
@@ -380,10 +382,98 @@ class TestLocalAPIServer(unittest.TestCase):
                 self.assertTrue(cd_res["ok"])
                 self.assertTrue(cd_res["dry_run"])
                 self.assertIn("--enabled true --seconds 1800", cd_res["command"])
+
+                # 8. Web App manifest and custom icons served with correct MIME types
+                with urllib.request.urlopen(f"{base}/manifest.webmanifest", timeout=3) as resp:
+                    self.assertIn("application/manifest+json", resp.headers.get("Content-Type", ""))
+                    manifest = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(manifest["name"], "Sentinel Console")
+                self.assertEqual(manifest["display"], "standalone")
+                self.assertGreaterEqual(len(manifest["icons"]), 2)
+
+                with urllib.request.urlopen(f"{base}/icons/sentinel-console.svg", timeout=3) as resp:
+                    self.assertIn("image/svg+xml", resp.headers.get("Content-Type", ""))
+                    svg_text = resp.read().decode("utf-8")
+                self.assertIn("<svg", svg_text)
+
+                with urllib.request.urlopen(f"{base}/icons/icon-512.png", timeout=3) as resp:
+                    self.assertIn("image/png", resp.headers.get("Content-Type", ""))
+                    png_bytes = resp.read()
+                self.assertTrue(png_bytes.startswith(b"\x89PNG\r\n\x1a\n"))
             finally:
                 server.shutdown()
                 server.server_close()
                 runtime.stop()
+
+
+class TestWebAppInstaller(unittest.TestCase):
+    def test_install_and_uninstall_webapp_in_isolated_home(self) -> None:
+        repo_root = Path(__file__).resolve().parent.parent
+        installer = repo_root / "install-webapp.sh"
+        launcher = repo_root / "scripts" / "launch-console.sh"
+
+        with tempfile.TemporaryDirectory() as td:
+            fake_home = Path(td)
+            fake_desktop = fake_home / "Desktop"
+            fake_desktop.mkdir(parents=True, exist_ok=True)
+            env = {
+                **os.environ,
+                "HOME": str(fake_home),
+                "XDG_DATA_HOME": str(fake_home / ".local" / "share"),
+                "XDG_STATE_HOME": str(fake_home / ".local" / "state"),
+                "SENTINEL_DESKTOP_DIR": str(fake_desktop),
+            }
+
+            # 1. Install desktop web app (skipping systemd service in test sandbox)
+            proc = subprocess.run(
+                [str(installer), "--no-service", "--size", "1120x740"],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertIn("Sentinel Console Web App installed!", proc.stdout)
+
+            app_desktop = fake_home / ".local" / "share" / "applications" / "sentinel-console.desktop"
+            desk_link = fake_desktop / "sentinel-console.desktop"
+            icon_512 = fake_home / ".local" / "share" / "icons" / "hicolor" / "512x512" / "apps" / "sentinel-console.png"
+            icon_svg = fake_home / ".local" / "share" / "icons" / "hicolor" / "scalable" / "apps" / "sentinel-console.svg"
+            cli_link = fake_home / ".local" / "bin" / "sentinel-console-app"
+
+            for p in (app_desktop, desk_link, icon_512, icon_svg, cli_link):
+                self.assertTrue(p.exists(), f"Expected installed file missing: {p}")
+
+            entry_text = app_desktop.read_text(encoding="utf-8")
+            self.assertIn("StartupWMClass=SentinelConsole", entry_text)
+            self.assertIn("--app --size 1120x740", entry_text)
+            self.assertIn(str(icon_512), entry_text)
+            self.assertEqual(entry_text, desk_link.read_text(encoding="utf-8"))
+
+            # 2. Dry-run launcher resolves standalone window command without side effects
+            dry = subprocess.run(
+                [str(launcher), "--dry-run", "--size", "1024x680"],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertIn("http://127.0.0.1:8787/", dry.stdout)
+            if "chrome" in dry.stdout or "chromium" in dry.stdout or "edge" in dry.stdout:
+                self.assertIn("--app=http://127.0.0.1:8787/", dry.stdout)
+                self.assertIn("--class=SentinelConsole", dry.stdout)
+                self.assertIn("1024", dry.stdout)
+
+            # 3. Uninstall removes desktop link, app menu entry, icons, and symlink
+            un = subprocess.run(
+                [str(installer), "--uninstall"],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertIn("Removed Sentinel Console web-app", un.stdout)
+            for p in (app_desktop, desk_link, icon_512, icon_svg, cli_link):
+                self.assertFalse(p.exists(), f"Expected file to be removed: {p}")
 
 
 if __name__ == "__main__":

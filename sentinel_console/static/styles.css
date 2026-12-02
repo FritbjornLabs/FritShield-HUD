@@ -1092,3 +1092,13 @@ code, pre {
   .event-row { grid-template-columns: 64px 56px minmax(0, 1fr); }
   .ev-src { display: none; }
 }
+
+@media (max-width: 560px) {
+  .topbar { padding: 0.6rem 0.75rem; gap: 0.6rem; }
+  .dashboard { padding: 0.75rem 0.75rem 1.5rem; gap: 0.75rem; }
+  .kpi-grid { grid-template-columns: 1fr; }
+  .kpi-value { font-size: 1.3rem; }
+  .canvas-wrap { height: 155px; }
+  .topbar-controls { width: 100%; }
+  .ctrl-btn { padding: 0.36rem 0.6rem; font-size: 0.75rem; }
+}
