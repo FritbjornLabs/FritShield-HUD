@@ -8,7 +8,9 @@ import mimetypes
 import os
 import queue
 import secrets
+import shlex
 import signal
+import subprocess
 import sys
 import threading
 import time
@@ -97,6 +99,7 @@ class ConsoleRuntime:
         self._stop = threading.Event()
         self._latest_lock = threading.Lock()
         self._latest_snapshot: dict[str, Any] = {}
+        self._cooldown_override: dict[str, Any] | None = None
         self._sampler_thread: threading.Thread | None = None
 
     def _write_token_file(self) -> None:
@@ -162,6 +165,7 @@ class ConsoleRuntime:
             "pulse": pulse,
             "sentinel_summary": journal_summary,
             "bridge": bridge_data,
+            "ai_cooldown": self.get_ai_cooldown_state(bridge_data=bridge_data, journal_summary=journal_summary),
             "event_counts_1h": self.store.event_counts_since(time.time() - 3600),
         }
         with self._latest_lock:
@@ -184,6 +188,186 @@ class ConsoleRuntime:
     def current_snapshot(self) -> dict[str, Any]:
         with self._latest_lock:
             return dict(self._latest_snapshot)
+
+    def get_ai_cooldown_state(
+        self,
+        bridge_data: dict[str, Any] | None = None,
+        journal_summary: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        helper_path = str(self.config.console_repo_dir / "bridge" / "sentinel_cooldown_ctl.py")
+        b = bridge_data if bridge_data is not None else self.bridge.read()
+        js = journal_summary if journal_summary is not None else self.watcher.get_summary()
+
+        candidates: list[tuple[float, dict[str, Any]]] = []
+        if self._cooldown_override is not None:
+            candidates.append((float(self._cooldown_override.get("updated_at") or 0), dict(self._cooldown_override)))
+
+        b_status = b.get("status") if isinstance(b, dict) else None
+        if isinstance(b_status, dict) and "ai_advisor_cooldown_enabled" in b_status:
+            b_ts = float(b.get("collected_at") or 0)
+            b_en = bool(b_status.get("ai_advisor_cooldown_enabled"))
+            b_sec = int(b_status.get("ai_advisor_cooldown_seconds") or 0)
+            candidates.append(
+                (
+                    b_ts,
+                    {
+                        "known": True,
+                        "enabled": b_en,
+                        "seconds": b_sec,
+                        "source": "bridge",
+                        "updated_at": b_ts or None,
+                    },
+                )
+            )
+
+        if isinstance(js, dict) and js.get("ai_cooldown_enabled") is not None:
+            j_ts = float(js.get("ai_cooldown_ts") or 0)
+            candidates.append(
+                (
+                    j_ts,
+                    {
+                        "known": True,
+                        "enabled": bool(js.get("ai_cooldown_enabled")),
+                        "seconds": int(js.get("ai_cooldown_seconds") or 0),
+                        "source": "journal",
+                        "updated_at": j_ts or None,
+                    },
+                )
+            )
+
+        if candidates:
+            candidates.sort(key=lambda pair: pair[0], reverse=True)
+            chosen = candidates[0][1]
+            chosen["helper_path"] = helper_path
+            return chosen
+
+        return {
+            "known": False,
+            "enabled": None,
+            "seconds": None,
+            "source": "unknown",
+            "updated_at": None,
+            "helper_path": helper_path,
+        }
+
+    def apply_ai_cooldown(
+        self,
+        enabled: bool,
+        seconds: int | None = None,
+        dry_run: bool = False,
+    ) -> dict[str, Any]:
+        if not isinstance(enabled, bool):
+            raise ValueError("'enabled' must be a boolean.")
+        if seconds is not None:
+            if not isinstance(seconds, int) or isinstance(seconds, bool):
+                raise ValueError("'seconds' must be an integer.")
+            if seconds < 0 or seconds > 7 * 86400:
+                raise ValueError("'seconds' must be between 0 and 604800 (7 days).")
+
+        helper_path = self.config.console_repo_dir / "bridge" / "sentinel_cooldown_ctl.py"
+        if not helper_path.is_file():
+            raise RuntimeError(f"Cooldown helper script not found: {helper_path}")
+
+        argv = [
+            "/usr/bin/pkexec",
+            "/usr/bin/python3",
+            str(helper_path),
+            "--enabled",
+            "true" if enabled else "false",
+        ]
+        if seconds is not None:
+            argv.extend(["--seconds", str(seconds)])
+        argv.extend(
+            [
+                "--refresh-cache",
+                str(self.config.local_snapshot_cache_path),
+                "--chown-uid",
+                str(os.getuid()),
+                "--chown-gid",
+                str(os.getgid()),
+            ]
+        )
+
+        cmd_str = shlex.join(argv)
+        if dry_run:
+            return {
+                "ok": True,
+                "dry_run": True,
+                "cooldown_enabled": enabled,
+                "cooldown_seconds": seconds,
+                "command": cmd_str,
+                "argv": argv,
+            }
+
+        env = ActionRegistry.build_terminal_env()
+        proc = subprocess.run(
+            argv,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+
+        stdout_str = (proc.stdout or "").strip()
+        stderr_str = (proc.stderr or "").strip()
+        if proc.returncode in (126, 127) or "dismissed" in stderr_str.lower() or "not authorized" in stderr_str.lower():
+            return {
+                "ok": False,
+                "cancelled": True,
+                "error": "Authentication cancelled or dismissed.",
+            }
+
+        parsed: dict[str, Any] = {}
+        if stdout_str:
+            for line in reversed(stdout_str.splitlines()):
+                try:
+                    obj = json.loads(line)
+                    if isinstance(obj, dict):
+                        parsed = obj
+                        break
+                except Exception:
+                    continue
+
+        if proc.returncode != 0 or not parsed.get("ok"):
+            err_msg = parsed.get("error") or stderr_str or stdout_str or f"Helper exited with code {proc.returncode}"
+            return {"ok": False, "error": err_msg}
+
+        eff_enabled = bool(parsed.get("effective_cooldown_enabled", enabled))
+        eff_seconds = int(parsed.get("effective_cooldown_seconds", seconds or 0))
+        now = time.time()
+        self._cooldown_override = {
+            "known": True,
+            "enabled": eff_enabled,
+            "seconds": eff_seconds,
+            "source": "console-update",
+            "updated_at": now,
+        }
+
+        state_label = f"ENABLED ({eff_seconds}s)" if eff_enabled else "DISABLED"
+        ev = self.store.add_event(
+            ts=now,
+            source="actions",
+            severity="ok",
+            category="ai_advisor",
+            title=f"AI Advisor Cooldown: {state_label}",
+            message=f"Updated /etc/sentinel-healer/sentinel_config.json (cooldown_enabled={enabled}, cooldown_seconds_per_anomaly={parsed.get('cooldown_seconds')}) and restarted sentinel-healer.service.",
+            details={"cooldown_enabled": eff_enabled, "cooldown_seconds": eff_seconds},
+            dedup_key=None,
+        )
+        if ev:
+            self.broker.publish("event", ev)
+
+        try:
+            self._sample_once()
+        except Exception:
+            pass
+
+        return {
+            **parsed,
+            "command": cmd_str,
+            "ai_cooldown": self.get_ai_cooldown_state(),
+        }
 
     def record_action_event(self, action_label: str, action_id: str, command: str, terminal: str) -> dict[str, Any] | None:
         ev = self.store.add_event(
@@ -238,6 +422,12 @@ def build_openapi_spec(host: str, port: int) -> dict[str, Any]:
             },
             "/api/v1/stream": {"get": {"summary": "Server-Sent Events (SSE) real-time telemetry and event stream"}},
             "/api/v1/bridge": {"get": {"summary": "Optional read-only Sentinel Stack deep bridge snapshot"}},
+            "/api/v1/ai-advisor/cooldown": {
+                "get": {"summary": "Current detected AI Advisor cooldown state (enabled & duration)"},
+                "post": {
+                    "summary": "Toggle AI Advisor cooldown ON/OFF and set duration in seconds via pkexec (requires X-Console-Token)"
+                },
+            },
             "/api/v1/actions": {"get": {"summary": "Registered interactive terminal actions"}},
             "/api/v1/actions/{id}/launch": {
                 "post": {
@@ -427,6 +617,10 @@ def make_handler(runtime: ConsoleRuntime) -> type[BaseHTTPRequestHandler]:
                 self._send_json(HTTPStatus.OK, runtime.bridge.read())
                 return
 
+            if path == "/api/v1/ai-advisor/cooldown":
+                self._send_json(HTTPStatus.OK, runtime.get_ai_cooldown_state())
+                return
+
             if path == "/api/v1/actions":
                 acts = [a.to_public_dict() for a in runtime.actions.list_actions()]
                 self._send_json(HTTPStatus.OK, {"count": len(acts), "actions": acts})
@@ -455,6 +649,40 @@ def make_handler(runtime: ConsoleRuntime) -> type[BaseHTTPRequestHandler]:
                 except Exception:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Invalid JSON body"})
                     return
+
+            if path == "/api/v1/ai-advisor/cooldown":
+                if "enabled" not in body_data or not isinstance(body_data.get("enabled"), bool):
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Field 'enabled' (boolean) is required."})
+                    return
+                raw_secs = body_data.get("seconds")
+                secs_val: int | None = None
+                if raw_secs is not None:
+                    if isinstance(raw_secs, bool) or not isinstance(raw_secs, int):
+                        self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Field 'seconds' must be an integer."})
+                        return
+                    secs_val = raw_secs
+                dry_run = bool(body_data.get("dry_run", False))
+                try:
+                    result = runtime.apply_ai_cooldown(
+                        enabled=body_data["enabled"],
+                        seconds=secs_val,
+                        dry_run=dry_run,
+                    )
+                except ValueError as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                    return
+                except Exception as exc:
+                    self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc)})
+                    return
+
+                if result.get("cancelled"):
+                    self._send_json(HTTPStatus.FORBIDDEN, result)
+                    return
+                if not result.get("ok"):
+                    self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, result)
+                    return
+                self._send_json(HTTPStatus.OK, result)
+                return
 
             if path.startswith("/api/v1/actions/") and path.endswith("/launch"):
                 action_id = path[len("/api/v1/actions/") : -len("/launch")].strip("/")

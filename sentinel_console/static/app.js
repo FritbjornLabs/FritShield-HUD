@@ -10,6 +10,7 @@
     events: [],
     actions: [],
     latest: null,
+    aiCooldown: { known: false, enabled: null, seconds: null, source: "unknown", helper_path: "" },
     pendingAction: null,
     sse: null,
     lastTelemetryAt: 0,
@@ -48,6 +49,19 @@
     if (kbs == null || Number.isNaN(kbs)) return "--";
     if (kbs >= 1024) return `${(kbs / 1024).toFixed(2)} MB/s`;
     return `${kbs.toFixed(1)} KB/s`;
+  }
+
+  function fmtDuration(secs) {
+    const s = Math.max(0, Math.round(Number(secs) || 0));
+    if (s === 0) return "0s";
+    const h = Math.floor(s / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    const r = s % 60;
+    const parts = [];
+    if (h > 0) parts.push(`${h}h`);
+    if (m > 0) parts.push(`${m}m`);
+    if (r > 0 && h === 0) parts.push(`${r}s`);
+    return parts.join(" ") || `${s}s`;
   }
 
   function toast(msg, isError = false) {
@@ -424,6 +438,9 @@
     renderServices(snap.services || [], snap.ollama || {});
     renderProcesses(snap.processes || []);
     renderBridge(b);
+    if (snap.ai_cooldown) {
+      renderCooldownStatus(snap.ai_cooldown);
+    }
   }
 
   function renderServices(services, ollama) {
@@ -491,10 +508,14 @@
           <div class="bridge-btn-row">
             <button class="ctrl-btn btn-primary" data-quick-action="deep-snapshot" type="button">Capture Deep Snapshot</button>
             <button class="ctrl-btn" data-quick-action="install-bridge" type="button">Install Read-Only Bridge</button>
+            <button class="ctrl-btn" data-open-cooldown="1" type="button">AI Cooldown</button>
           </div>
         </div>`;
       body.querySelectorAll("[data-quick-action]").forEach((btn) => {
         btn.addEventListener("click", () => triggerActionById(btn.getAttribute("data-quick-action")));
+      });
+      body.querySelectorAll("[data-open-cooldown]").forEach((btn) => {
+        btn.addEventListener("click", () => openCooldownModal());
       });
       return;
     }
@@ -507,6 +528,9 @@
     const st = bridge.status;
     const ledger = st.forensic_ledger || {};
     const advice = bridge.advice || [];
+    const cdEnabled = Boolean(st.ai_advisor_cooldown_enabled);
+    const cdSecs = Number(st.ai_advisor_cooldown_seconds || 0);
+    const cdText = cdEnabled && cdSecs > 0 ? `Enabled (${fmtDuration(cdSecs)})` : "Disabled (Optional)";
 
     body.innerHTML = `
       <div class="bridge-grid">
@@ -534,14 +558,22 @@
           <div class="bridge-stat-k">Cloud Fallback Quota</div>
           <div class="bridge-stat-v">${st.cloud_fallback_calls || "0 / 10"}</div>
         </div>
+        <div class="bridge-stat">
+          <div class="bridge-stat-k">AI Advisor Cooldown</div>
+          <div class="bridge-stat-v" style="color:${cdEnabled && cdSecs > 0 ? "#f59e0b" : "#34d399"}">${cdText}</div>
+        </div>
       </div>
       ${advice.length ? `<div class="bridge-note" style="margin-top:0.55rem"><strong>Pending AI Advice (${advice.length}):</strong><br>${advice.slice(0, 3).map((a) => `#${a.index || "?"} [${a.severity || "info"}] ${a.root_cause || a.summary || "Review via terminal"}`).join("<br>")}</div>` : ""}
       <div class="bridge-btn-row">
         <button class="ctrl-btn" data-quick-action="deep-snapshot" type="button">Refresh Snapshot</button>
+        <button class="ctrl-btn" data-open-cooldown="1" type="button">Configure AI Cooldown</button>
       </div>
     `;
     body.querySelectorAll("[data-quick-action]").forEach((btn) => {
       btn.addEventListener("click", () => triggerActionById(btn.getAttribute("data-quick-action")));
+    });
+    body.querySelectorAll("[data-open-cooldown]").forEach((btn) => {
+      btn.addEventListener("click", () => openCooldownModal());
     });
   }
 
@@ -605,6 +637,23 @@
       section.innerHTML = `<h3 class="action-cat-title">${escapeHtml(cat)}</h3><div class="action-grid"></div>`;
       const grid = section.querySelector(".action-grid");
 
+      if (cat === "AI & Agents") {
+        const cdBtn = document.createElement("button");
+        cdBtn.type = "button";
+        cdBtn.className = "action-btn needs-confirm";
+        cdBtn.id = "cooldown-deck-btn";
+        cdBtn.innerHTML = `
+          <div class="action-btn-top">
+            <span class="action-badge">COOLDOWN</span>
+            <span class="action-root">pkexec</span>
+          </div>
+          <div class="action-label">AI Advisor Cooldown</div>
+          <div class="action-desc" id="cooldown-deck-desc">Toggle per-anomaly AI cooldown ON/OFF and set custom duration.</div>
+        `;
+        cdBtn.addEventListener("click", () => openCooldownModal());
+        grid.appendChild(cdBtn);
+      }
+
       items.forEach((a) => {
         const btn = document.createElement("button");
         btn.type = "button";
@@ -623,6 +672,168 @@
       });
       deck.appendChild(section);
     });
+    renderCooldownStatus(state.aiCooldown);
+  }
+
+  // ---------- AI Advisor Cooldown Modal ----------
+  function renderCooldownStatus(cd) {
+    if (!cd || typeof cd !== "object") return;
+    state.aiCooldown = { ...state.aiCooldown, ...cd };
+    const btn = document.getElementById("cooldown-btn");
+    const deckDesc = document.getElementById("cooldown-deck-desc");
+    const known = Boolean(state.aiCooldown.known);
+    const enabled = Boolean(state.aiCooldown.enabled);
+    const secs = Number(state.aiCooldown.seconds || 0);
+
+    if (btn) {
+      btn.classList.remove("is-on", "is-off");
+      if (!known) {
+        btn.textContent = "AI Cooldown: --";
+      } else if (enabled && secs > 0) {
+        btn.textContent = `AI Cooldown: ON (${fmtDuration(secs)})`;
+        btn.classList.add("is-on");
+      } else {
+        btn.textContent = "AI Cooldown: OFF";
+        btn.classList.add("is-off");
+      }
+    }
+    if (deckDesc) {
+      if (!known) {
+        deckDesc.textContent = "Toggle per-anomaly AI cooldown ON/OFF and set custom duration.";
+      } else if (enabled && secs > 0) {
+        deckDesc.textContent = `Currently ON (${fmtDuration(secs)}). Click to disable or change duration.`;
+      } else {
+        deckDesc.textContent = "Currently OFF (local AI always responsive). Click to enable or set time.";
+      }
+    }
+  }
+
+  function unitMultiplier(unit) {
+    if (unit === "hours") return 3600;
+    if (unit === "minutes") return 60;
+    return 1;
+  }
+
+  function getCooldownModalSeconds() {
+    const valEl = document.getElementById("cooldown-duration-val");
+    const unitEl = document.getElementById("cooldown-duration-unit");
+    const rawVal = Number(valEl?.value ?? 0);
+    if (!Number.isFinite(rawVal) || rawVal < 0) return 0;
+    return Math.round(rawVal * unitMultiplier(unitEl?.value || "seconds"));
+  }
+
+  function setCooldownModalDurationFromSeconds(totalSecs) {
+    const valEl = document.getElementById("cooldown-duration-val");
+    const unitEl = document.getElementById("cooldown-duration-unit");
+    const secs = Math.max(0, Math.round(Number(totalSecs) || 0));
+    if (secs > 0 && secs % 3600 === 0) {
+      unitEl.value = "hours";
+      valEl.value = String(secs / 3600);
+    } else if (secs > 0 && secs % 60 === 0) {
+      unitEl.value = "minutes";
+      valEl.value = String(secs / 60);
+    } else {
+      unitEl.value = "seconds";
+      valEl.value = String(secs);
+    }
+  }
+
+  function refreshCooldownModalPreview() {
+    const enabled = Boolean(document.getElementById("cooldown-enabled-input").checked);
+    const secs = getCooldownModalSeconds();
+    const timeBox = document.getElementById("cooldown-time-box");
+    const calcEl = document.getElementById("cooldown-calc-label");
+    const cmdEl = document.getElementById("cooldown-cmd-preview");
+
+    timeBox.classList.toggle("dimmed", !enabled);
+    if (secs > 604800) {
+      calcEl.textContent = `Max is 604,800s (7d)`;
+      calcEl.style.color = "#fb7185";
+    } else {
+      calcEl.textContent = `= ${secs.toLocaleString()}s (${fmtDuration(secs)})`;
+      calcEl.style.color = "#22d3ee";
+    }
+
+    document.querySelectorAll(".preset-chip").forEach((chip) => {
+      const chipSecs = Number(chip.getAttribute("data-seconds") || 0);
+      chip.classList.toggle("active", chipSecs === secs);
+    });
+
+    const helperPath = state.aiCooldown.helper_path || "bridge/sentinel_cooldown_ctl.py";
+    cmdEl.textContent = `pkexec /usr/bin/python3 ${helperPath} --enabled ${enabled ? "true" : "false"} --seconds ${secs}`;
+  }
+
+  function openCooldownModal() {
+    const cd = state.aiCooldown || {};
+    const livePill = document.getElementById("cooldown-live-pill");
+    const enabledInput = document.getElementById("cooldown-enabled-input");
+    const isEnabled = Boolean(cd.enabled && (cd.seconds || 0) > 0);
+
+    if (!cd.known) {
+      livePill.className = "pill pill-muted";
+      livePill.textContent = "STATE UNKNOWN";
+    } else if (isEnabled) {
+      livePill.className = "pill pill-warn";
+      livePill.textContent = `LIVE: ON (${fmtDuration(cd.seconds)})`;
+    } else {
+      livePill.className = "pill pill-lock";
+      livePill.textContent = "LIVE: OFF";
+    }
+
+    enabledInput.checked = isEnabled;
+    const initialSecs = cd.seconds && cd.seconds > 0 ? cd.seconds : 21600;
+    setCooldownModalDurationFromSeconds(initialSecs);
+    refreshCooldownModalPreview();
+
+    const applyBtn = document.getElementById("cooldown-apply-btn");
+    applyBtn.disabled = false;
+    applyBtn.textContent = "Apply & Restart Healer \u2192";
+
+    document.getElementById("cooldown-modal").classList.remove("hidden");
+  }
+
+  function closeCooldownModal() {
+    document.getElementById("cooldown-modal").classList.add("hidden");
+  }
+
+  async function applyCooldownSettings() {
+    const enabled = Boolean(document.getElementById("cooldown-enabled-input").checked);
+    const secs = getCooldownModalSeconds();
+    if (secs < 0 || secs > 604800) {
+      toast("Cooldown duration must be between 0 seconds and 7 days (604,800s).", true);
+      return;
+    }
+    if (enabled && secs === 0) {
+      toast("Set a duration greater than 0s when enabling cooldown, or toggle cooldown OFF.", true);
+      return;
+    }
+
+    const applyBtn = document.getElementById("cooldown-apply-btn");
+    applyBtn.disabled = true;
+    applyBtn.textContent = "Applying (check pkexec prompt)...";
+    try {
+      const res = await apiPost("/api/v1/ai-advisor/cooldown", {
+        enabled,
+        seconds: secs,
+      });
+      if (res.ai_cooldown) {
+        renderCooldownStatus(res.ai_cooldown);
+      } else {
+        renderCooldownStatus({
+          known: true,
+          enabled: Boolean(res.effective_cooldown_enabled),
+          seconds: Number(res.effective_cooldown_seconds || 0),
+          source: "console-update",
+        });
+      }
+      closeCooldownModal();
+      const summary = enabled ? `ON (${fmtDuration(secs)})` : "OFF";
+      toast(`AI Advisor cooldown set to ${summary} and sentinel-healer restarted.`);
+    } catch (err) {
+      toast(`Cooldown update failed: ${err.message}`, true);
+      applyBtn.disabled = false;
+      applyBtn.textContent = "Apply & Restart Healer \u2192";
+    }
   }
 
   function triggerActionById(actionId) {
@@ -880,6 +1091,28 @@
     const act = state.pendingAction;
     closeModal();
     if (act) executeAction(act);
+  });
+
+  document.getElementById("cooldown-btn").addEventListener("click", openCooldownModal);
+  document.getElementById("cooldown-modal-close").addEventListener("click", closeCooldownModal);
+  document.getElementById("cooldown-cancel-btn").addEventListener("click", closeCooldownModal);
+  document.getElementById("cooldown-apply-btn").addEventListener("click", applyCooldownSettings);
+  document.getElementById("cooldown-enabled-input").addEventListener("change", refreshCooldownModalPreview);
+  document.getElementById("cooldown-duration-val").addEventListener("input", refreshCooldownModalPreview);
+  document.getElementById("cooldown-duration-unit").addEventListener("change", refreshCooldownModalPreview);
+  document.querySelectorAll(".preset-chip").forEach((chip) => {
+    chip.addEventListener("click", () => {
+      const secs = Number(chip.getAttribute("data-seconds") || 0);
+      setCooldownModalDurationFromSeconds(secs);
+      refreshCooldownModalPreview();
+    });
+  });
+
+  document.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape") {
+      closeModal();
+      closeCooldownModal();
+    }
   });
 
   ["chart-cpu", "chart-mem", "chart-io", "chart-pulse"].forEach(wireChartHover);
