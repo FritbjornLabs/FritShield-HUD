@@ -514,8 +514,16 @@ def make_handler(runtime: ConsoleRuntime) -> type[BaseHTTPRequestHandler]:
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
                 return
             ctype, _ = mimetypes.guess_type(str(target))
+            if target.suffix == ".webmanifest":
+                ctype = "application/manifest+json"
+            elif target.suffix == ".svg":
+                ctype = "image/svg+xml"
             ctype = ctype or "application/octet-stream"
-            if ctype.startswith("text/") or ctype in ("application/javascript", "application/json"):
+            if ctype.startswith("text/") or ctype in (
+                "application/javascript",
+                "application/json",
+                "application/manifest+json",
+            ):
                 ctype = f"{ctype}; charset=utf-8"
             raw = target.read_bytes()
             if target.name == "index.html":

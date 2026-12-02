@@ -1,0 +1,33 @@
+{
+  "name": "Sentinel Console",
+  "short_name": "Sentinel Console",
+  "description": "Local-Only Live Telemetry HUD & Terminal Command Deck for Sentinel Stack",
+  "id": "/",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#080d14",
+  "theme_color": "#0e1622",
+  "categories": ["utilities", "developer", "security"],
+  "icons": [
+    {
+      "src": "icons/sentinel-console.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    },
+    {
+      "src": "icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}
