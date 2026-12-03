@@ -92,6 +92,10 @@ class ConsoleConfig:
         return self.state_dir / "bridge_snapshot.json"
 
     @property
+    def pause_state_path(self) -> Path:
+        return self.state_dir / "pause_state.json"
+
+    @property
     def custom_actions_path(self) -> Path:
         return self.config_dir / "actions.json"
 

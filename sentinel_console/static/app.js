@@ -11,6 +11,8 @@
     actions: [],
     latest: null,
     aiCooldown: { known: false, enabled: null, seconds: null, source: "unknown", helper_path: "" },
+    monitoring: { paused: false, status: "active", paused_at: null, paused_units: [], stopped_units: [], units: {}, helper_path: "" },
+    monitorModalMode: "pause",
     pendingAction: null,
     sse: null,
     lastTelemetryAt: 0,
@@ -422,15 +424,20 @@
     // Sentinel Posture
     const ssum = snap.sentinel_summary || {};
     const b = snap.bridge || {};
-    const statusText = b.status?.last_scan_health || ssum.last_healer_status || "ACTIVE";
+    const mon = snap.monitoring || {};
+    const isMonPaused = Boolean(mon.paused);
+    const statusText = isMonPaused ? "PAUSED" : (b.status?.last_scan_health || ssum.last_healer_status || "ACTIVE");
     const postureEl = document.getElementById("kpi-sentinel-state");
     postureEl.textContent = statusText;
     postureEl.style.color =
+      isMonPaused ? "#f59e0b" :
       statusText.includes("HEALTHY") ? "#34d399" :
       statusText.includes("ANOMAL") ? "#f59e0b" : "#e6eef9";
 
     document.getElementById("kpi-bridge-tag").textContent = b.connected ? `Bridge: ${b.source === "systemd-bridge" ? "Live" : "Snapshot"}` : "Bridge: User-Space";
-    document.getElementById("kpi-website-state").textContent = `Website Sentinel: ${ssum.last_website_status || "Monitoring"}`;
+    const webUnit = mon.units?.website;
+    const webText = (webUnit && webUnit.installed && !webUnit.active) ? "Paused" : (ssum.last_website_status || "Monitoring");
+    document.getElementById("kpi-website-state").textContent = `Website Sentinel: ${webText}`;
     const ec = snap.event_counts_1h || {};
     document.getElementById("kpi-events-1h").textContent = `1h Events: ${ec.total || 0} (${ec.warn || 0} warn, ${ec.alert || 0} alert)`;
 
@@ -440,6 +447,9 @@
     renderBridge(b);
     if (snap.ai_cooldown) {
       renderCooldownStatus(snap.ai_cooldown);
+    }
+    if (snap.monitoring) {
+      renderMonitoringStatus(snap.monitoring);
     }
   }
 
@@ -637,6 +647,23 @@
       section.innerHTML = `<h3 class="action-cat-title">${escapeHtml(cat)}</h3><div class="action-grid"></div>`;
       const grid = section.querySelector(".action-grid");
 
+      if (cat === "Operations") {
+        const monBtn = document.createElement("button");
+        monBtn.type = "button";
+        monBtn.className = "action-btn needs-confirm";
+        monBtn.id = "monitor-deck-btn";
+        monBtn.innerHTML = `
+          <div class="action-btn-top">
+            <span class="action-badge" id="monitor-deck-badge">GAME MODE</span>
+            <span class="action-root">pkexec</span>
+          </div>
+          <div class="action-label" id="monitor-deck-label">Pause / Resume Sentinel</div>
+          <div class="action-desc" id="monitor-deck-desc">Pause Sentinel Healer, Website Sentinel &amp; Ollama while gaming and resume anytime.</div>
+        `;
+        monBtn.addEventListener("click", () => openMonitorModal());
+        grid.appendChild(monBtn);
+      }
+
       if (cat === "AI & Agents") {
         const cdBtn = document.createElement("button");
         cdBtn.type = "button";
@@ -673,6 +700,237 @@
       deck.appendChild(section);
     });
     renderCooldownStatus(state.aiCooldown);
+    renderMonitoringStatus(state.monitoring);
+  }
+
+  // ---------- Pause / Resume Sentinel Monitoring (Game Mode) ----------
+  function renderMonitoringStatus(mon) {
+    if (!mon || typeof mon !== "object") return;
+    state.monitoring = { ...state.monitoring, ...mon };
+
+    const isPaused = Boolean(state.monitoring.paused);
+    const status = state.monitoring.status || (isPaused ? "paused" : "active");
+    const pausedUnits = state.monitoring.paused_units || [];
+    const stoppedUnits = state.monitoring.stopped_units || [];
+
+    const topBtn = document.getElementById("monitor-toggle-btn");
+    if (topBtn) {
+      topBtn.classList.remove("is-active", "is-partial", "is-paused");
+      if (isPaused) {
+        topBtn.textContent = "\u25b6 Resume Sentinel";
+        topBtn.classList.add("is-paused");
+      } else if (status === "partial") {
+        topBtn.textContent = "\u23f8 Pause / Resume";
+        topBtn.classList.add("is-partial");
+      } else {
+        topBtn.textContent = "\u23f8 Pause Sentinel";
+        topBtn.classList.add("is-active");
+      }
+    }
+
+    const banner = document.getElementById("paused-banner");
+    const bannerDetail = document.getElementById("paused-banner-detail");
+    if (banner && bannerDetail) {
+      if (isPaused) {
+        banner.classList.remove("hidden");
+        const list = (pausedUnits.length ? pausedUnits : stoppedUnits).join(", ") || "monitoring services";
+        const ago = state.monitoring.paused_at
+          ? ` (paused ${fmtDuration(Math.max(0, Date.now() / 1000 - state.monitoring.paused_at))} ago)`
+          : "";
+        bannerDetail.textContent = `Stopped: ${list}${ago}`;
+      } else {
+        banner.classList.add("hidden");
+      }
+    }
+
+    const deckLabel = document.getElementById("monitor-deck-label");
+    const deckDesc = document.getElementById("monitor-deck-desc");
+    const deckBadge = document.getElementById("monitor-deck-badge");
+    if (deckLabel && deckDesc && deckBadge) {
+      if (isPaused) {
+        deckBadge.textContent = "PAUSED";
+        deckLabel.textContent = "Resume Sentinel Protection";
+        deckDesc.textContent = `Game Mode is ON (${(pausedUnits.length ? pausedUnits : stoppedUnits).join(", ")} stopped). Click to resume.`;
+      } else if (status === "partial") {
+        deckBadge.textContent = "PARTIAL";
+        deckLabel.textContent = "Pause / Resume Sentinel";
+        deckDesc.textContent = `Some services stopped (${stoppedUnits.join(", ")}). Click to pause or resume.`;
+      } else {
+        deckBadge.textContent = "GAME MODE";
+        deckLabel.textContent = "Pause Sentinel (Game Mode)";
+        deckDesc.textContent = "Pause Sentinel Healer, Website Sentinel & Ollama while gaming and resume anytime.";
+      }
+    }
+
+    // Update live unit badges inside modal
+    const units = state.monitoring.units || {};
+    ["healer", "website", "ollama", "clamav"].forEach((key) => {
+      const tag = document.getElementById(`unit-badge-${key}`);
+      if (!tag) return;
+      const u = units[key];
+      if (!u) {
+        tag.className = "unit-state-tag";
+        tag.textContent = "--";
+      } else if (!u.installed) {
+        tag.className = "unit-state-tag";
+        tag.textContent = "not installed";
+      } else if (u.active) {
+        tag.className = "unit-state-tag active";
+        tag.textContent = "active";
+      } else {
+        tag.className = "unit-state-tag stopped";
+        tag.textContent = "stopped";
+      }
+    });
+  }
+
+  function getMonitorModalSelection() {
+    return {
+      healer: Boolean(document.getElementById("monitor-opt-healer")?.checked),
+      website: Boolean(document.getElementById("monitor-opt-website")?.checked),
+      ollama: Boolean(document.getElementById("monitor-opt-ollama")?.checked),
+      clamav: Boolean(document.getElementById("monitor-opt-clamav")?.checked),
+    };
+  }
+
+  function setMonitorModalMode(mode) {
+    state.monitorModalMode = mode === "resume" ? "resume" : "pause";
+    const isResume = state.monitorModalMode === "resume";
+
+    document.getElementById("monitor-tab-pause").classList.toggle("active", !isResume);
+    document.getElementById("monitor-tab-resume").classList.toggle("active", isResume);
+    document.getElementById("monitor-modal-title").textContent = isResume
+      ? "Resume Sentinel Monitoring"
+      : "Pause Sentinel (Game Mode)";
+    document.getElementById("monitor-modal-desc").textContent = isResume
+      ? "Restart your Sentinel Stack monitors and local Ollama engine to restore full protection."
+      : "Temporarily pause Sentinel Stack background monitoring and unload local Gemma (Ollama) to free CPU, RAM, and GPU VRAM while gaming. Resume everything anytime with one click.";
+
+    const units = state.monitoring.units || {};
+    const pausedSet = new Set([...(state.monitoring.paused_units || []), ...(state.monitoring.stopped_units || [])]);
+    if (isResume) {
+      const anyKnownStopped = pausedSet.size > 0;
+      document.getElementById("monitor-opt-healer").checked = anyKnownStopped
+        ? pausedSet.has("sentinel-healer.service") || !units.healer?.active
+        : true;
+      document.getElementById("monitor-opt-website").checked = anyKnownStopped
+        ? pausedSet.has("website-sentinel.timer") || !units.website?.active
+        : true;
+      document.getElementById("monitor-opt-ollama").checked = anyKnownStopped
+        ? pausedSet.has("ollama.service") || !units.ollama?.active
+        : true;
+      document.getElementById("monitor-opt-clamav").checked =
+        pausedSet.has("clamav-daemon.service") || (units.clamav?.installed && !units.clamav?.active);
+    } else {
+      document.getElementById("monitor-opt-healer").checked = true;
+      document.getElementById("monitor-opt-website").checked = true;
+      document.getElementById("monitor-opt-ollama").checked = true;
+      document.getElementById("monitor-opt-clamav").checked = false;
+    }
+
+    const applyBtn = document.getElementById("monitor-apply-btn");
+    applyBtn.disabled = false;
+    applyBtn.className = isResume ? "ctrl-btn btn-resume" : "ctrl-btn btn-pause-action";
+    applyBtn.textContent = isResume ? "Resume Sentinel \u2192" : "Pause Sentinel \u2192";
+
+    refreshMonitorModalPreview();
+  }
+
+  function refreshMonitorModalPreview() {
+    const mode = state.monitorModalMode;
+    const sel = getMonitorModalSelection();
+    const sysUnits = [];
+    if (sel.healer) sysUnits.push("sentinel-healer.service");
+    if (sel.ollama) sysUnits.push("ollama.service");
+    if (sel.clamav) sysUnits.push("clamav-daemon.service");
+
+    const helperPath = state.monitoring.helper_path || "bridge/sentinel_pause_ctl.py";
+    const parts = [];
+    if (sysUnits.length) {
+      parts.push(`pkexec /usr/bin/python3 ${helperPath} --action ${mode} --units ${sysUnits.join(",")}`);
+    }
+    if (sel.website) {
+      parts.push(
+        mode === "pause"
+          ? "systemctl --user stop website-sentinel.timer website-sentinel.service"
+          : "systemctl --user start website-sentinel.timer"
+      );
+    }
+
+    const lbl = document.getElementById("monitor-cmd-label");
+    const cmdEl = document.getElementById("monitor-cmd-preview");
+    if (!parts.length) {
+      lbl.textContent = "Select at least one service above";
+      cmdEl.textContent = "(no services selected)";
+    } else if (sysUnits.length) {
+      lbl.textContent = "Exact System Control Command (single pkexec prompt)";
+      cmdEl.textContent = parts.join(" && ");
+    } else {
+      lbl.textContent = "User-Space Command (no root password required)";
+      cmdEl.textContent = parts.join(" && ");
+    }
+  }
+
+  function openMonitorModal(forcedMode = null) {
+    const mon = state.monitoring || {};
+    const livePill = document.getElementById("monitor-live-pill");
+    if (mon.paused) {
+      livePill.className = "pill pill-warn";
+      livePill.textContent = "LIVE: PAUSED (GAME MODE)";
+    } else if (mon.status === "partial") {
+      livePill.className = "pill pill-warn";
+      livePill.textContent = "LIVE: PARTIAL";
+    } else {
+      livePill.className = "pill pill-lock";
+      livePill.textContent = "LIVE: ACTIVE";
+    }
+
+    renderMonitoringStatus(mon);
+    const defaultMode = forcedMode || (mon.paused ? "resume" : "pause");
+    setMonitorModalMode(defaultMode);
+    document.getElementById("monitor-modal").classList.remove("hidden");
+  }
+
+  function closeMonitorModal() {
+    document.getElementById("monitor-modal").classList.add("hidden");
+  }
+
+  async function applyMonitorMode(overrideMode = null, overrideSelection = null, triggerBtn = null) {
+    const mode = overrideMode || state.monitorModalMode;
+    const sel = overrideSelection || getMonitorModalSelection();
+    if (!overrideSelection && !sel.healer && !sel.website && !sel.ollama && !sel.clamav) {
+      toast("Select at least one service to pause or resume.", true);
+      return;
+    }
+
+    const btn = triggerBtn || document.getElementById("monitor-apply-btn");
+    const origText = btn ? btn.textContent : "";
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = mode === "pause" ? "Pausing (check pkexec prompt)..." : "Resuming (check pkexec prompt)...";
+    }
+    try {
+      const endpoint = mode === "pause" ? "/api/v1/monitoring/pause" : "/api/v1/monitoring/resume";
+      const payload = overrideSelection === "auto" ? {} : sel;
+      const res = await apiPost(endpoint, payload);
+      if (res.monitoring) {
+        renderMonitoringStatus(res.monitoring);
+      }
+      closeMonitorModal();
+      const count = (res.system_units || []).length + (res.user_units || []).length;
+      if (mode === "pause") {
+        toast(`Game Mode ON — paused ${count} service(s). Click Resume Sentinel when done playing.`);
+      } else {
+        toast(`Sentinel Monitoring resumed (${count} service(s) started).`);
+      }
+    } catch (err) {
+      toast(`Monitoring ${mode} failed: ${err.message}`, true);
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = origText;
+      }
+    }
   }
 
   // ---------- AI Advisor Cooldown Modal ----------
@@ -1094,6 +1352,18 @@
   });
 
   document.getElementById("cooldown-btn").addEventListener("click", openCooldownModal);
+  document.getElementById("monitor-toggle-btn").addEventListener("click", () => openMonitorModal());
+  document.getElementById("banner-resume-btn").addEventListener("click", (ev) => {
+    applyMonitorMode("resume", "auto", ev.currentTarget);
+  });
+  document.getElementById("monitor-modal-close").addEventListener("click", closeMonitorModal);
+  document.getElementById("monitor-cancel-btn").addEventListener("click", closeMonitorModal);
+  document.getElementById("monitor-apply-btn").addEventListener("click", () => applyMonitorMode());
+  document.getElementById("monitor-tab-pause").addEventListener("click", () => setMonitorModalMode("pause"));
+  document.getElementById("monitor-tab-resume").addEventListener("click", () => setMonitorModalMode("resume"));
+  ["monitor-opt-healer", "monitor-opt-website", "monitor-opt-ollama", "monitor-opt-clamav"].forEach((id) => {
+    document.getElementById(id).addEventListener("change", refreshMonitorModalPreview);
+  });
   document.getElementById("cooldown-modal-close").addEventListener("click", closeCooldownModal);
   document.getElementById("cooldown-cancel-btn").addEventListener("click", closeCooldownModal);
   document.getElementById("cooldown-apply-btn").addEventListener("click", applyCooldownSettings);
@@ -1112,6 +1382,7 @@
     if (ev.key === "Escape") {
       closeModal();
       closeCooldownModal();
+      closeMonitorModal();
     }
   });
 

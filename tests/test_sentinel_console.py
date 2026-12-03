@@ -15,6 +15,7 @@ from pathlib import Path
 
 from bridge.sentinel_console_bridge import sanitize_advice
 from bridge.sentinel_cooldown_ctl import update_cooldown_config
+from bridge.sentinel_pause_ctl import apply_unit_action, parse_units_arg
 from sentinel_console.actions import ActionRegistry, ConsoleAction
 from sentinel_console.bridge_client import BridgeClient
 from sentinel_console.config import ConsoleConfig, validate_loopback_host
@@ -254,6 +255,24 @@ class TestBridgeAndActions(unittest.TestCase):
             with self.assertRaises(ValueError):
                 update_cooldown_config(cfg_path, enabled=True, seconds=9999999)
 
+    def test_pause_helper_allowlist_and_dry_run(self) -> None:
+        units = parse_units_arg("sentinel-healer.service,ollama.service,sentinel-healer.service")
+        self.assertEqual(units, ["sentinel-healer.service", "ollama.service"])
+
+        for bad in ("", "ssh.service", "ufw.service", "sentinel-healer.service;rm -rf /"):
+            with self.assertRaises(ValueError):
+                parse_units_arg(bad)
+
+        dry_pause = apply_unit_action("pause", ["sentinel-healer.service", "ollama.service"], dry_run=True)
+        self.assertTrue(dry_pause["ok"])
+        self.assertTrue(dry_pause["dry_run"])
+        self.assertEqual(dry_pause["action"], "pause")
+
+        with self.assertRaises(ValueError):
+            apply_unit_action("restart", ["sentinel-healer.service"], dry_run=True)
+        with self.assertRaises(ValueError):
+            apply_unit_action("pause", ["ssh.service"], dry_run=True)
+
 
 class TestLocalAPIServer(unittest.TestCase):
     def test_http_api_and_security_controls(self) -> None:
@@ -282,23 +301,38 @@ class TestLocalAPIServer(unittest.TestCase):
                 self.assertIn(runtime.api_token, html)
                 self.assertIn("cooldown-btn", html)
                 self.assertIn("cooldown-modal", html)
+                self.assertIn("monitor-toggle-btn", html)
+                self.assertIn("monitor-modal", html)
+                self.assertIn("paused-banner", html)
 
-                # 3. Telemetry, Cooldown & OpenAPI endpoints
+                # 3. Telemetry, Cooldown, Monitoring & OpenAPI endpoints
                 with urllib.request.urlopen(f"{base}/api/v1/telemetry/current", timeout=3) as resp:
                     snap = json.loads(resp.read().decode("utf-8"))
                 self.assertIn("cpu", snap)
                 self.assertIn("memory", snap)
                 self.assertIn("ai_cooldown", snap)
+                self.assertIn("monitoring", snap)
 
                 with urllib.request.urlopen(f"{base}/api/v1/ai-advisor/cooldown", timeout=3) as resp:
                     cd_state = json.loads(resp.read().decode("utf-8"))
                 self.assertIn("known", cd_state)
                 self.assertIn("helper_path", cd_state)
 
+                with urllib.request.urlopen(f"{base}/api/v1/monitoring/state", timeout=3) as resp:
+                    mon_state = json.loads(resp.read().decode("utf-8"))
+                self.assertIn("paused", mon_state)
+                self.assertIn("status", mon_state)
+                self.assertIn("units", mon_state)
+                self.assertIn("healer", mon_state["units"])
+                self.assertIn("ollama", mon_state["units"])
+
                 with urllib.request.urlopen(f"{base}/api/v1/openapi.json", timeout=3) as resp:
                     spec = json.loads(resp.read().decode("utf-8"))
                 self.assertIn("/api/v1/stream", spec["paths"])
                 self.assertIn("/api/v1/ai-advisor/cooldown", spec["paths"])
+                self.assertIn("/api/v1/monitoring/state", spec["paths"])
+                self.assertIn("/api/v1/monitoring/pause", spec["paths"])
+                self.assertIn("/api/v1/monitoring/resume", spec["paths"])
 
                 # 4. POST without token is rejected with 401
                 req_no_tok = urllib.request.Request(
@@ -382,6 +416,81 @@ class TestLocalAPIServer(unittest.TestCase):
                 self.assertTrue(cd_res["ok"])
                 self.assertTrue(cd_res["dry_run"])
                 self.assertIn("--enabled true --seconds 1800", cd_res["command"])
+
+                # 7b. Monitoring Pause/Resume requires token, validates inputs, and supports dry_run
+                req_mon_no_tok = urllib.request.Request(
+                    f"{base}/api/v1/monitoring/pause",
+                    data=b'{"dry_run": true}',
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with self.assertRaises(urllib.error.HTTPError) as ctx5:
+                    urllib.request.urlopen(req_mon_no_tok, timeout=3)
+                self.assertEqual(ctx5.exception.code, 401)
+
+                req_mon_none = urllib.request.Request(
+                    f"{base}/api/v1/monitoring/pause",
+                    data=b'{"healer": false, "website": false, "ollama": false, "clamav": false, "dry_run": true}',
+                    headers={
+                        "Content-Type": "application/json",
+                        "X-Console-Token": runtime.api_token,
+                        "Origin": base,
+                    },
+                    method="POST",
+                )
+                with self.assertRaises(urllib.error.HTTPError) as ctx6:
+                    urllib.request.urlopen(req_mon_none, timeout=3)
+                self.assertEqual(ctx6.exception.code, 400)
+
+                req_mon_pause = urllib.request.Request(
+                    f"{base}/api/v1/monitoring/pause",
+                    data=b'{"healer": true, "website": true, "ollama": true, "clamav": false, "dry_run": true}',
+                    headers={
+                        "Content-Type": "application/json",
+                        "X-Console-Token": runtime.api_token,
+                        "Origin": base,
+                    },
+                    method="POST",
+                )
+                with urllib.request.urlopen(req_mon_pause, timeout=3) as resp:
+                    mon_pause = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(mon_pause["ok"])
+                self.assertTrue(mon_pause["dry_run"])
+                self.assertEqual(mon_pause["system_units"], ["sentinel-healer.service", "ollama.service"])
+                self.assertEqual(mon_pause["user_units"], ["website-sentinel.timer"])
+                self.assertIn("--action pause --units sentinel-healer.service,ollama.service", mon_pause["command"])
+                self.assertIn("website-sentinel.timer", mon_pause["command"])
+
+                # User-only pause should not require pkexec
+                req_mon_user = urllib.request.Request(
+                    f"{base}/api/v1/monitoring/pause",
+                    data=b'{"healer": false, "website": true, "ollama": false, "clamav": false, "dry_run": true}',
+                    headers={
+                        "Content-Type": "application/json",
+                        "X-Console-Token": runtime.api_token,
+                        "Origin": base,
+                    },
+                    method="POST",
+                )
+                with urllib.request.urlopen(req_mon_user, timeout=3) as resp:
+                    mon_user = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(mon_user["ok"])
+                self.assertNotIn("pkexec", mon_user["command"])
+
+                req_mon_resume = urllib.request.Request(
+                    f"{base}/api/v1/monitoring/resume",
+                    data=b'{"healer": true, "website": true, "ollama": true, "clamav": false, "dry_run": true}',
+                    headers={
+                        "Content-Type": "application/json",
+                        "X-Console-Token": runtime.api_token,
+                        "Origin": base,
+                    },
+                    method="POST",
+                )
+                with urllib.request.urlopen(req_mon_resume, timeout=3) as resp:
+                    mon_resume = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(mon_resume["ok"])
+                self.assertIn("--action resume --units sentinel-healer.service,ollama.service", mon_resume["command"])
 
                 # 8. Web App manifest and custom icons served with correct MIME types
                 with urllib.request.urlopen(f"{base}/manifest.webmanifest", timeout=3) as resp:

@@ -33,12 +33,25 @@
         <button class="seg-btn" data-window="3600">1h</button>
         <button class="seg-btn" data-window="21600">6h</button>
       </div>
+      <button id="monitor-toggle-btn" class="ctrl-btn ctrl-monitor is-active" type="button" title="Pause or resume Sentinel Healer, Website Sentinel &amp; Ollama (Game Mode)">Pause Sentinel</button>
       <button id="cooldown-btn" class="ctrl-btn ctrl-cooldown" type="button" title="Toggle Sentinel Stack AI Advisor cooldown ON/OFF and set duration">AI Cooldown: --</button>
       <button id="pause-btn" class="ctrl-btn" type="button">Pause Feed</button>
       <button id="export-btn" class="ctrl-btn" type="button">Export JSON</button>
       <a class="ctrl-btn ctrl-link" href="/api/v1/openapi.json" target="_blank" rel="noopener">API Schema</a>
     </div>
   </header>
+
+  <div id="paused-banner" class="paused-banner hidden" role="status" aria-live="polite">
+    <div class="paused-banner-inner">
+      <div class="paused-banner-text">
+        <span class="pill pill-warn"><span class="dot"></span>GAME MODE &bull; PAUSED</span>
+        <span id="paused-banner-detail">Sentinel monitoring is paused to free CPU, RAM &amp; GPU VRAM.</span>
+      </div>
+      <div class="paused-banner-actions">
+        <button id="banner-resume-btn" class="ctrl-btn btn-resume" type="button">Resume Sentinel Now</button>
+      </div>
+    </div>
+  </div>
 
   <main class="dashboard">
     <!-- Live KPI Strip -->
@@ -349,6 +362,83 @@
       <div class="modal-actions">
         <button id="cooldown-cancel-btn" class="ctrl-btn" type="button">Cancel</button>
         <button id="cooldown-apply-btn" class="ctrl-btn btn-primary" type="button">Apply &amp; Restart Healer &rarr;</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Pause / Resume Sentinel Monitoring Modal (Game Mode) -->
+  <div id="monitor-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="monitor-modal-title">
+    <div class="modal-card">
+      <div class="modal-head">
+        <div class="cooldown-head-group">
+          <h3 id="monitor-modal-title">Pause Sentinel (Game Mode)</h3>
+          <span id="monitor-live-pill" class="pill pill-lock">LIVE: ACTIVE</span>
+        </div>
+        <button id="monitor-modal-close" class="icon-btn" type="button" aria-label="Close">&times;</button>
+      </div>
+      <p id="monitor-modal-desc" class="modal-desc">
+        Temporarily pause Sentinel Stack background monitoring and unload local Gemma (Ollama) to free CPU, RAM, and GPU VRAM while gaming. Resume everything anytime with one click.
+      </p>
+
+      <div class="monitor-mode-tabs" role="tablist" aria-label="Pause or resume mode">
+        <button id="monitor-tab-pause" class="seg-btn active" type="button" data-mode="pause">Pause (Game Mode)</button>
+        <button id="monitor-tab-resume" class="seg-btn" type="button" data-mode="resume">Resume Protection</button>
+      </div>
+
+      <div class="cooldown-panel">
+        <label class="toggle-row" for="monitor-opt-healer">
+          <div>
+            <div class="toggle-title">Sentinel Healer <code class="unit-code">sentinel-healer.service</code> <span id="unit-badge-healer" class="unit-state-tag">--</span></div>
+            <div class="toggle-sub">Host security scans, Kernel EDR watcher &amp; AI Advisor</div>
+          </div>
+          <span class="switch">
+            <input id="monitor-opt-healer" type="checkbox" checked>
+            <span class="switch-slider"></span>
+          </span>
+        </label>
+
+        <label class="toggle-row" for="monitor-opt-website">
+          <div>
+            <div class="toggle-title">Website Sentinel <code class="unit-code">website-sentinel.timer</code> <span id="unit-badge-website" class="unit-state-tag">--</span></div>
+            <div class="toggle-sub">5-minute SFTP integrity check (user timer, no password required alone)</div>
+          </div>
+          <span class="switch">
+            <input id="monitor-opt-website" type="checkbox" checked>
+            <span class="switch-slider"></span>
+          </span>
+        </label>
+
+        <label class="toggle-row" for="monitor-opt-ollama">
+          <div>
+            <div class="toggle-title">Ollama / Gemma AI <code class="unit-code">ollama.service</code> <span id="unit-badge-ollama" class="unit-state-tag">--</span></div>
+            <div class="toggle-sub">Immediately unloads Gemma and frees CPU, RAM &amp; GPU VRAM</div>
+          </div>
+          <span class="switch">
+            <input id="monitor-opt-ollama" type="checkbox" checked>
+            <span class="switch-slider"></span>
+          </span>
+        </label>
+
+        <label class="toggle-row" for="monitor-opt-clamav">
+          <div>
+            <div class="toggle-title">ClamAV Daemon <code class="unit-code">clamav-daemon.service</code> <span id="unit-badge-clamav" class="unit-state-tag">--</span></div>
+            <div class="toggle-sub">Optional: frees ~1 GB RAM (takes ~10s to reload signatures on resume)</div>
+          </div>
+          <span class="switch">
+            <input id="monitor-opt-clamav" type="checkbox">
+            <span class="switch-slider"></span>
+          </span>
+        </label>
+      </div>
+
+      <div class="modal-cmd-wrap">
+        <div class="modal-cmd-label" id="monitor-cmd-label">Exact System Control Command (single pkexec prompt)</div>
+        <pre><code id="monitor-cmd-preview"></code></pre>
+      </div>
+
+      <div class="modal-actions">
+        <button id="monitor-cancel-btn" class="ctrl-btn" type="button">Cancel</button>
+        <button id="monitor-apply-btn" class="ctrl-btn btn-pause-action" type="button">Pause Sentinel &rarr;</button>
       </div>
     </div>
   </div>
