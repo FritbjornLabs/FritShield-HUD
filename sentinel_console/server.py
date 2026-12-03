@@ -166,6 +166,7 @@ class ConsoleRuntime:
             "sentinel_summary": journal_summary,
             "bridge": bridge_data,
             "ai_cooldown": self.get_ai_cooldown_state(bridge_data=bridge_data, journal_summary=journal_summary),
+            "monitoring": self.get_monitoring_state(services=sample.get("services")),
             "event_counts_1h": self.store.event_counts_since(time.time() - 3600),
         }
         with self._latest_lock:
@@ -369,6 +370,316 @@ class ConsoleRuntime:
             "ai_cooldown": self.get_ai_cooldown_state(),
         }
 
+    def _read_pause_state(self) -> dict[str, Any]:
+        path = self.config.pause_state_path
+        if not path.is_file():
+            return {}
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            return raw if isinstance(raw, dict) else {}
+        except Exception:
+            return {}
+
+    def _write_pause_state(self, payload: dict[str, Any]) -> None:
+        self.config.state_dir.mkdir(parents=True, exist_ok=True)
+        path = self.config.pause_state_path
+        tmp = path.with_suffix(".json.tmp")
+        fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(payload, fh, indent=2)
+            fh.write("\n")
+        os.replace(tmp, path)
+
+    def get_monitoring_state(self, services: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+        helper_path = str(self.config.console_repo_dir / "bridge" / "sentinel_pause_ctl.py")
+        if services is None:
+            with self._latest_lock:
+                services = list(self._latest_snapshot.get("services") or [])
+
+        svc_map: dict[str, dict[str, Any]] = {
+            str(s.get("name")): s for s in services if isinstance(s, dict) and s.get("name")
+        }
+
+        unit_specs = (
+            ("healer", "sentinel-healer.service", "system"),
+            ("website", "website-sentinel.timer", "user"),
+            ("ollama", "ollama.service", "system"),
+            ("clamav", "clamav-daemon.service", "system"),
+        )
+        units_info: dict[str, dict[str, Any]] = {}
+        stopped_units: list[str] = []
+        for key, unit_name, scope in unit_specs:
+            item = svc_map.get(unit_name) or {}
+            load_state = str(item.get("load_state") or "unknown")
+            active_state = str(item.get("active_state") or "unknown")
+            sub_state = str(item.get("sub_state") or "unknown")
+            installed = load_state not in ("not-found", "masked")
+            is_active = active_state in ("active", "activating")
+            if installed and active_state in ("inactive", "failed", "dead", "deactivating"):
+                stopped_units.append(unit_name)
+            units_info[key] = {
+                "unit": unit_name,
+                "scope": scope,
+                "active": is_active,
+                "active_state": active_state,
+                "sub_state": sub_state,
+                "installed": installed,
+            }
+
+        saved = self._read_pause_state()
+        saved_paused = bool(saved.get("paused"))
+        saved_units = [str(u) for u in (saved.get("paused_units") or []) if isinstance(u, str)]
+
+        # Filter saved_units down to those still stopped if systemd telemetry is populated
+        if saved_paused and saved_units and svc_map:
+            still_stopped = [
+                u for u in saved_units
+                if (svc_map.get(u) or {}).get("active_state") not in ("active", "activating")
+            ]
+            if not still_stopped:
+                saved_paused = False
+                saved_units = []
+
+        core_units = ("sentinel-healer.service", "website-sentinel.timer", "ollama.service")
+        core_known = [u for u in core_units if u in svc_map and (svc_map[u].get("load_state") != "not-found")]
+        core_stopped = [u for u in core_known if u in stopped_units]
+
+        if saved_paused:
+            paused = True
+            status = "paused"
+        elif core_known and (
+            "sentinel-healer.service" in core_stopped and "website-sentinel.timer" in core_stopped
+        ):
+            paused = True
+            status = "paused"
+        elif core_stopped:
+            paused = False
+            status = "partial"
+        else:
+            paused = False
+            status = "active"
+
+        return {
+            "paused": paused,
+            "status": status,
+            "paused_at": saved.get("paused_at") if paused else None,
+            "resumed_at": saved.get("resumed_at"),
+            "paused_units": saved_units if saved_paused else core_stopped,
+            "stopped_units": stopped_units,
+            "units": units_info,
+            "helper_path": helper_path,
+        }
+
+    def apply_monitoring_mode(
+        self,
+        action: str,
+        healer: bool | None = None,
+        website: bool | None = None,
+        ollama: bool | None = None,
+        clamav: bool | None = None,
+        dry_run: bool = False,
+    ) -> dict[str, Any]:
+        if action not in ("pause", "resume"):
+            raise ValueError("Field 'action' must be 'pause' or 'resume'.")
+
+        for name, val in (("healer", healer), ("website", website), ("ollama", ollama), ("clamav", clamav)):
+            if val is not None and not isinstance(val, bool):
+                raise ValueError(f"Field '{name}' must be a boolean.")
+
+        if action == "pause":
+            use_healer = True if healer is None else healer
+            use_website = True if website is None else website
+            use_ollama = True if ollama is None else ollama
+            use_clamav = False if clamav is None else clamav
+        else:
+            if healer is None and website is None and ollama is None and clamav is None:
+                state_now = self.get_monitoring_state()
+                target_set = set(state_now.get("paused_units") or []) | set(state_now.get("stopped_units") or [])
+                if not target_set:
+                    target_set = {"sentinel-healer.service", "website-sentinel.timer", "ollama.service"}
+                use_healer = "sentinel-healer.service" in target_set
+                use_website = "website-sentinel.timer" in target_set
+                use_ollama = "ollama.service" in target_set
+                use_clamav = "clamav-daemon.service" in target_set
+            else:
+                use_healer = bool(healer)
+                use_website = bool(website)
+                use_ollama = bool(ollama)
+                use_clamav = bool(clamav)
+
+        system_units: list[str] = []
+        if use_healer:
+            system_units.append("sentinel-healer.service")
+        if use_ollama:
+            system_units.append("ollama.service")
+        if use_clamav:
+            system_units.append("clamav-daemon.service")
+
+        user_units: list[str] = []
+        if use_website:
+            user_units.append("website-sentinel.timer")
+
+        if not system_units and not user_units:
+            raise ValueError("Select at least one service to pause or resume.")
+
+        helper_path = self.config.console_repo_dir / "bridge" / "sentinel_pause_ctl.py"
+        if system_units and not helper_path.is_file():
+            raise RuntimeError(f"Monitoring control helper script not found: {helper_path}")
+
+        pkexec_argv: list[str] = []
+        cmd_parts: list[str] = []
+        if system_units:
+            pkexec_argv = [
+                "/usr/bin/pkexec",
+                "/usr/bin/python3",
+                str(helper_path),
+                "--action",
+                action,
+                "--units",
+                ",".join(system_units),
+            ]
+            cmd_parts.append(shlex.join(pkexec_argv))
+
+        user_argv: list[str] = []
+        if user_units:
+            if action == "pause":
+                user_argv = [
+                    "/usr/bin/systemctl",
+                    "--user",
+                    "stop",
+                    "website-sentinel.timer",
+                    "website-sentinel.service",
+                ]
+            else:
+                user_argv = ["/usr/bin/systemctl", "--user", "start", "website-sentinel.timer"]
+            cmd_parts.append(shlex.join(user_argv))
+
+        cmd_str = " && ".join(cmd_parts)
+        if dry_run:
+            return {
+                "ok": True,
+                "dry_run": True,
+                "action": action,
+                "system_units": system_units,
+                "user_units": user_units,
+                "command": cmd_str,
+                "argv": pkexec_argv or user_argv,
+            }
+
+        system_parsed: dict[str, Any] = {}
+        if pkexec_argv:
+            env = ActionRegistry.build_terminal_env()
+            proc = subprocess.run(
+                pkexec_argv,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=120,
+                check=False,
+            )
+            stdout_str = (proc.stdout or "").strip()
+            stderr_str = (proc.stderr or "").strip()
+            if proc.returncode in (126, 127) or "dismissed" in stderr_str.lower() or "not authorized" in stderr_str.lower():
+                return {
+                    "ok": False,
+                    "cancelled": True,
+                    "error": "Authentication cancelled or dismissed.",
+                }
+            if stdout_str:
+                for line in reversed(stdout_str.splitlines()):
+                    try:
+                        obj = json.loads(line)
+                        if isinstance(obj, dict):
+                            system_parsed = obj
+                            break
+                    except Exception:
+                        continue
+            if proc.returncode != 0 or not system_parsed.get("ok"):
+                err_msg = (
+                    system_parsed.get("error")
+                    or ("; ".join(system_parsed.get("errors") or []))
+                    or stderr_str
+                    or stdout_str
+                    or f"Helper exited with code {proc.returncode}"
+                )
+                return {"ok": False, "error": err_msg, "system": system_parsed}
+
+        user_result: dict[str, Any] = {"ok": True, "skipped": True}
+        if user_argv:
+            uproc = subprocess.run(
+                user_argv,
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+            if uproc.returncode != 0:
+                udetail = (uproc.stderr or uproc.stdout or f"exit {uproc.returncode}").strip()
+                user_result = {"ok": False, "error": udetail}
+                return {"ok": False, "error": f"website-sentinel.timer: {udetail}", "system": system_parsed, "user": user_result}
+            user_result = {"ok": True, "units": user_units}
+
+        now = time.time()
+        all_targeted = [*system_units, *user_units]
+        prev = self._read_pause_state()
+        prev_units = set(str(u) for u in (prev.get("paused_units") or []) if isinstance(u, str))
+
+        if action == "pause":
+            merged_units = sorted(prev_units | set(all_targeted))
+            self._write_pause_state(
+                {
+                    "paused": True,
+                    "paused_at": prev.get("paused_at") or now,
+                    "resumed_at": prev.get("resumed_at"),
+                    "paused_units": merged_units,
+                }
+            )
+            ev_title = "Sentinel Monitoring PAUSED (Game Mode)"
+            ev_sev = "warn"
+            ev_msg = f"Paused services for gaming/performance: {', '.join(all_targeted)}."
+        else:
+            remaining = sorted(prev_units - set(all_targeted))
+            self._write_pause_state(
+                {
+                    "paused": bool(remaining),
+                    "paused_at": prev.get("paused_at") if remaining else None,
+                    "resumed_at": now,
+                    "paused_units": remaining,
+                }
+            )
+            ev_title = "Sentinel Monitoring RESUMED"
+            ev_sev = "ok"
+            ev_msg = f"Resumed services: {', '.join(all_targeted)}."
+
+        ev = self.store.add_event(
+            ts=now,
+            source="actions",
+            severity=ev_sev,
+            category="monitoring",
+            title=ev_title,
+            message=ev_msg,
+            details={"action": action, "system_units": system_units, "user_units": user_units},
+            dedup_key=None,
+        )
+        if ev:
+            self.broker.publish("event", ev)
+
+        try:
+            self._sample_once()
+        except Exception:
+            pass
+
+        return {
+            "ok": True,
+            "action": action,
+            "system_units": system_units,
+            "user_units": user_units,
+            "command": cmd_str,
+            "system": system_parsed,
+            "user": user_result,
+            "monitoring": self.get_monitoring_state(),
+        }
+
     def record_action_event(self, action_label: str, action_id: str, command: str, terminal: str) -> dict[str, Any] | None:
         ev = self.store.add_event(
             ts=time.time(),
@@ -426,6 +737,19 @@ def build_openapi_spec(host: str, port: int) -> dict[str, Any]:
                 "get": {"summary": "Current detected AI Advisor cooldown state (enabled & duration)"},
                 "post": {
                     "summary": "Toggle AI Advisor cooldown ON/OFF and set duration in seconds via pkexec (requires X-Console-Token)"
+                },
+            },
+            "/api/v1/monitoring/state": {
+                "get": {"summary": "Current Sentinel monitoring & local AI pause/resume state"},
+            },
+            "/api/v1/monitoring/pause": {
+                "post": {
+                    "summary": "Pause Sentinel monitoring & local AI services (Game Mode) via pkexec + user systemd (requires X-Console-Token)"
+                },
+            },
+            "/api/v1/monitoring/resume": {
+                "post": {
+                    "summary": "Resume Sentinel monitoring & local AI services via pkexec + user systemd (requires X-Console-Token)"
                 },
             },
             "/api/v1/actions": {"get": {"summary": "Registered interactive terminal actions"}},
@@ -629,6 +953,10 @@ def make_handler(runtime: ConsoleRuntime) -> type[BaseHTTPRequestHandler]:
                 self._send_json(HTTPStatus.OK, runtime.get_ai_cooldown_state())
                 return
 
+            if path == "/api/v1/monitoring/state":
+                self._send_json(HTTPStatus.OK, runtime.get_monitoring_state())
+                return
+
             if path == "/api/v1/actions":
                 acts = [a.to_public_dict() for a in runtime.actions.list_actions()]
                 self._send_json(HTTPStatus.OK, {"count": len(acts), "actions": acts})
@@ -674,6 +1002,34 @@ def make_handler(runtime: ConsoleRuntime) -> type[BaseHTTPRequestHandler]:
                     result = runtime.apply_ai_cooldown(
                         enabled=body_data["enabled"],
                         seconds=secs_val,
+                        dry_run=dry_run,
+                    )
+                except ValueError as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                    return
+                except Exception as exc:
+                    self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc)})
+                    return
+
+                if result.get("cancelled"):
+                    self._send_json(HTTPStatus.FORBIDDEN, result)
+                    return
+                if not result.get("ok"):
+                    self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, result)
+                    return
+                self._send_json(HTTPStatus.OK, result)
+                return
+
+            if path in ("/api/v1/monitoring/pause", "/api/v1/monitoring/resume"):
+                action = "pause" if path.endswith("/pause") else "resume"
+                dry_run = bool(body_data.get("dry_run", False))
+                try:
+                    result = runtime.apply_monitoring_mode(
+                        action=action,
+                        healer=body_data.get("healer"),
+                        website=body_data.get("website"),
+                        ollama=body_data.get("ollama"),
+                        clamav=body_data.get("clamav"),
                         dry_run=dry_run,
                     )
                 except ValueError as exc:

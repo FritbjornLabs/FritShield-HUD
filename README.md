@@ -112,6 +112,9 @@ All endpoints are strictly local (`http://127.0.0.1:8787`). Inspect the live mac
 | `GET` | `/api/v1/bridge` | Read-only Sentinel Stack deep bridge snapshot & freshness metadata |
 | `GET` | `/api/v1/ai-advisor/cooldown` | Current detected AI Advisor cooldown state (`enabled`, `seconds`, `source`) |
 | `POST` | `/api/v1/ai-advisor/cooldown` | Toggle AI Advisor cooldown ON/OFF and set duration via `pkexec` (requires `X-Console-Token` header) |
+| `GET` | `/api/v1/monitoring/state` | Current Sentinel monitoring & local Ollama pause/resume state (`paused`, `status`, per-unit states) |
+| `POST` | `/api/v1/monitoring/pause` | Pause Sentinel Healer, Website Sentinel, Ollama & optionally ClamAV (Game Mode) via `pkexec` + user systemd |
+| `POST` | `/api/v1/monitoring/resume` | Resume paused Sentinel monitoring & local Ollama services via `pkexec` + user systemd |
 | `GET` | `/api/v1/actions` | Registered interactive terminal action catalog |
 | `POST` | `/api/v1/actions/{id}/launch` | Launch a registered command in a local desktop terminal (requires `X-Console-Token` header) |
 
