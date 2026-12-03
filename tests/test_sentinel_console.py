@@ -134,7 +134,7 @@ class TestJournalParser(unittest.TestCase):
 
         # Website OK + systemd CPU accounting ignored
         web = parse_sentinel_log_line(
-            "[OK] Integrity verified (35 files match baseline: fritbjornlabs/clickandbuilds=15, fritbjornlabs/chat=20). Zero tokens used.",
+            "[OK] Integrity verified (35 files match baseline: site/public_html=15, site/app=20). Zero tokens used.",
             source="website-sentinel",
             ts=now,
         )

@@ -2,14 +2,15 @@
 """
 mirror_sftp.py — Idempotent SFTP bare-repo mirror publisher for Sentinel Console.
 
-Builds a clean bare mirror of /home/someone/sentinel-console (`git repack -a -d`
+Builds a clean bare mirror of this repository (`git repack -a -d`
 + `git update-server-info` for dumb-HTTP git clone compatibility), uploads pack
 objects BEFORE refs/info so interrupted uploads never corrupt the remote mirror,
 and verifies the published commit over public HTTPS.
 
-Credentials are read from environment variables or an explicit --env-file
-(defaults to ~/.config/sentinel-console/mirror.env, falling back to the local
-Fritbjorn Labs host .env if present). Secrets are never printed or committed.
+Credentials and remote target path are read from environment variables or an
+explicit --env-file (defaults to ~/.config/sentinel-console/mirror.env, falling
+back to the local Sentinel Stack website-sentinel-agent/.env if present).
+Secrets and internal hosting paths are never printed or committed.
 """
 
 from __future__ import annotations
@@ -28,7 +29,6 @@ from pathlib import Path
 import paramiko
 
 REPO_DIR = Path(__file__).resolve().parent.parent
-DEFAULT_REMOTE_PATH = "fritbjornlabs/clickandbuilds/repos/sentinel-console.git"
 DEFAULT_HTTPS_URL = "https://fritbjornlabs.com/repos/sentinel-console.git"
 DEFAULT_KNOWN_HOSTS = Path.home() / ".ssh" / "known_hosts"
 
@@ -56,7 +56,16 @@ def load_env(env_path: Path | None) -> dict[str, str]:
                 values[key.strip()] = val.strip().strip("\"'")
             break
 
-    for key in ("HOST_ADDR", "HOST_USER", "HOST_PASSWORD", "SSH_PORT", "SSH_KEY_PATH", "SSH_KNOWN_HOSTS"):
+    for key in (
+        "HOST_ADDR",
+        "HOST_USER",
+        "HOST_PASSWORD",
+        "SSH_PORT",
+        "SSH_KEY_PATH",
+        "SSH_KNOWN_HOSTS",
+        "REMOTE_CONSOLE_GIT_REPO_PATH",
+        "REMOTE_CONSOLE_GIT_HTTPS_URL",
+    ):
         if os.environ.get(key):
             values[key] = os.environ[key]
     return values
@@ -137,8 +146,8 @@ def verify_https_mirror(https_url: str, expected_commit: str) -> None:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Mirror sentinel-console bare repository via SFTP.")
     parser.add_argument("--env-file", type=Path, default=None)
-    parser.add_argument("--remote-path", default=DEFAULT_REMOTE_PATH)
-    parser.add_argument("--https-url", default=DEFAULT_HTTPS_URL)
+    parser.add_argument("--remote-path", default="", help="Remote SFTP bare repo path (or set REMOTE_CONSOLE_GIT_REPO_PATH in .env)")
+    parser.add_argument("--https-url", default="", help="Public HTTPS git URL for verification")
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args(argv)
 
@@ -148,6 +157,25 @@ def main(argv: list[str] | None = None) -> int:
     password = env.get("HOST_PASSWORD")
     port = int(env.get("SSH_PORT", "22"))
     known_hosts = Path(env.get("SSH_KNOWN_HOSTS", str(DEFAULT_KNOWN_HOSTS)))
+
+    remote_path = args.remote_path or env.get("REMOTE_CONSOLE_GIT_REPO_PATH", "")
+    if not remote_path:
+        print(
+            "[ERROR] Missing REMOTE_CONSOLE_GIT_REPO_PATH in environment/.env (or pass --remote-path)",
+            file=sys.stderr,
+        )
+        return 1
+    args.remote_path = remote_path
+
+    https_url = args.https_url or env.get("REMOTE_CONSOLE_GIT_HTTPS_URL", "")
+    if not https_url:
+        try:
+            origin_url = run_git(["remote", "get-url", "origin"], cwd=REPO_DIR)
+            if origin_url.startswith("https://"):
+                https_url = origin_url
+        except Exception:
+            pass
+    args.https_url = https_url or DEFAULT_HTTPS_URL
 
     if not host or not user:
         print("[ERROR] Missing HOST_ADDR / HOST_USER in environment or mirror.env", file=sys.stderr)
