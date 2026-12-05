@@ -1191,6 +1191,35 @@ code, pre {
   border-color: var(--rose);
 }
 
+/* Legal / Non-Affiliation Disclaimer Footer */
+.console-disclaimer {
+  margin-top: 0.25rem;
+  padding: 0.9rem 1.05rem;
+  background: rgba(10, 16, 25, 0.85);
+  border: 1px solid var(--border);
+  gap: 0.4rem;
+}
+
+.console-disclaimer h2 {
+  margin: 0;
+  font-size: 0.78rem;
+  font-family: var(--mono);
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--amber);
+}
+
+.console-disclaimer p {
+  margin: 0;
+  font-size: 0.76rem;
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+
+.console-disclaimer strong {
+  color: var(--text);
+}
+
 /* Responsive */
 @media (max-width: 1280px) {
   .kpi-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
