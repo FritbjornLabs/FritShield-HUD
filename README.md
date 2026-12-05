@@ -8,6 +8,16 @@ It plugs into your local Linux server cleanly from outside **Sentinel Stack**—
 
 ---
 
+## Third-Party Non-Affiliation & Disclaimer
+
+Fritbjörn Labs and MindHive Systems are independent projects and are **not** affiliated with, endorsed by, sponsored by, or officially associated with **Google** (including **Gemini** and **Gemma**), **Ollama**, any **CLI** tools or vendors, or any other third-party entity, software project, model, or service.
+
+All third-party trademarks, trade names, and logos belong to their respective owners. References to third-party tools, models, or services describe compatibility or user-configured integrations only and do not imply any partnership, sponsorship, or warranty by those third parties.
+
+If you download, clone, build, or run this repository, you do so at your own risk and are responsible for complying with all applicable third-party licenses, terms, and local laws. This software is provided **"AS IS"**, without warranties or conditions of any kind, either express or implied.
+
+---
+
 ## Core Design Principles
 
 1. **Strictly Local-Only (`127.0.0.1`)**: Refuses to bind to non-loopback addresses (`0.0.0.0`, LAN, WAN). Enforces `Host` header validation (DNS-rebinding protection), `Origin` verification, and a per-session random `X-Console-Token` (`0600` in `~/.local/state/sentinel-console/api.token`) on all state-changing `POST` endpoints.
