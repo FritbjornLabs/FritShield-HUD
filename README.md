@@ -16,6 +16,9 @@ All third-party trademarks, trade names, and logos belong to their respective ow
 
 If you download, clone, build, or run this repository, you do so at your own risk and are responsible for complying with all applicable third-party licenses, terms, and local laws. This software is provided **"AS IS"**, without warranties or conditions of any kind, either express or implied.
 
+For the complete **Master Legal Notice, Open-Source Attribution License, Public Source & Privacy Disclosure, and Product-Specific Risk Disclosures**, see [LEGAL.md](LEGAL.md), [LICENSE](LICENSE), or [https://fritbjornlabs.com/license.html](https://fritbjornlabs.com/license.html).  
+**Contact:** `fritbjorn@fritbjornlabs.com` | Website Support Chat ([https://fritbjornlabs.com](https://fritbjornlabs.com)) | Telegram ([@fritbjorn_labs](https://t.me/fritbjorn_labs))
+
 ---
 
 ## Core Design Principles
@@ -155,6 +158,6 @@ python3 -m unittest discover -s tests -v
 
 ---
 
-## License
+## License & Legal Notice
 
-Free & Open Source under the **Fritbjörn Labs Open-Source Attribution License** (crediting [fritbjornlabs.com](https://fritbjornlabs.com)). See [LICENSE](LICENSE).
+Free & Open Source under the **Fritbjörn Labs Open-Source Attribution License** (crediting [fritbjornlabs.com](https://fritbjornlabs.com)). See [LICENSE](LICENSE) and [LEGAL.md](LEGAL.md) (also published at [https://fritbjornlabs.com/license.html](https://fritbjornlabs.com/license.html)).
