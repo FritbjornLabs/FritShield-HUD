@@ -111,10 +111,10 @@
                         <span class="pill pill-emerald" style="margin-bottom:0.85rem;">02 / Running Reports</span>
                         <h3>Structured Activity Stream</h3>
                         <p>
-                            Tails <code>sentinel-healer.service</code> and <code>website-sentinel.service</code> journals in real time, classifying sweeps, Kernel EDR wakeups, remediations, and operator launches:
+                            Tails <code>sentinel-healer.service</code>, <code>website-sentinel.service</code>, and signal-only <code>ollama.service</code> journals in real time, classifying sweeps, Kernel EDR wakeups, AI diagnoses, escalations, remediations, and operator launches:
                         </p>
                         <ul class="check-list emerald">
-                            <li>Instant filter by source, severity (<code>OK</code> / <code>INFO</code> / <code>WARN</code> / <code>ALERT</code>), and keyword &mdash; including live <code>[Knowledge Gap]</code> and <code>[Knowledge Gap Escalation]</code> events</li>
+                            <li><strong>Expanded Technician Triage Filters</strong>: Multi-dropdown SQLite-backed filtering by <strong>Source &amp; AI Engine</strong> (<code>Agent Escalations</code>, <code>Gemini (Cloud AI)</code>, <code>Gemma (Local AI)</code>, <code>Ollama Engine</code>, <code>AI Advisor</code>, <code>Knowledge Gaps &amp; Drills</code>, <code>Sentinel Healer</code>, <code>Website Sentinel</code>, <code>Operator Actions</code>), <strong>Category / Subsystem</strong> (Kernel EDR, Anomalies, Remediations, USBGuard, Network/Firewall, ClamAV, Vault &amp; Ledger, Off-Box Alerting, Lifecycle), <strong>Priority Level</strong> (including <code>Warn + Alert</code> &amp; <code>Hide Routine OK</code>), <strong>Time Window</strong> (15m–48h), and instant keyword search with color-coded row tags</li>
                             <li><strong>Self-Improving AI &amp; Knowledge-Gap Loop Panel</strong>: inspects both <strong>Required (Core User-Space)</strong> metrics (Knowledgebank version, skill/drill counts, Gemma profiles, user gap ledger &amp; drill score) and toggleable <strong>Optional (Bridge, Config &amp; Handoff)</strong> metrics (root daemon gap counts, auto-escalation threshold/target, agent handoff &amp; cloud proposal artifacts)</li>
                             <li>Live systemd unit health, Ollama loaded models &amp; top host processes</li>
                             <li>Optional read-only local bridge (<code>sentinel-console-bridge</code>) for continuous vault, SHA-256 ledger, root knowledge-gap ledger &amp; pending AI advice metrics</li>
@@ -215,7 +215,7 @@
                         <tr>
                             <td><code>GET</code></td>
                             <td><code>/api/v1/events</code></td>
-                            <td>Structured running report stream with source, severity, and search query filters</td>
+                            <td>Structured running report stream with <code>source</code> (including <code>agent-escalations</code>, <code>gemini</code>, <code>gemma</code>, <code>ollama</code>, <code>ai-advisor</code>, <code>knowledge-gap</code>), <code>category</code>, <code>severity</code> (<code>warn_alert</code>, <code>non_ok</code>), <code>since_sec</code>, and search query filters</td>
                         </tr>
                         <tr>
                             <td><code>GET</code></td>

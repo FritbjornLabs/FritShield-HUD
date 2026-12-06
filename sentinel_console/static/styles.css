@@ -581,10 +581,29 @@ code, pre {
 }
 
 /* Running Report Feed */
+.feed-head-meta {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+}
+
+.feed-reset-btn {
+  font-size: 0.72rem;
+  padding: 0.22rem 0.55rem;
+  border-color: rgba(245, 158, 11, 0.45);
+  color: var(--amber);
+}
+
+.feed-reset-btn.hidden {
+  display: none;
+}
+
 .feed-controls {
   display: flex;
   gap: 0.45rem;
   flex-wrap: wrap;
+  align-items: center;
 }
 
 .feed-controls select,
@@ -594,12 +613,105 @@ code, pre {
   color: var(--text);
   border-radius: 7px;
   padding: 0.34rem 0.55rem;
-  font-size: 0.78rem;
+  font-size: 0.77rem;
   font-family: var(--sans);
+  transition: border-color 0.15s ease;
+}
+
+.feed-controls select:focus,
+.feed-controls input:focus {
+  outline: none;
+  border-color: var(--cyan);
+}
+
+.feed-controls select.is-filtered,
+.feed-controls input.is-filtered {
+  border-color: rgba(34, 211, 238, 0.6);
+  background: rgba(34, 211, 238, 0.06);
+}
+
+.feed-controls select optgroup {
+  background: #0d1624;
+  color: var(--cyan);
+  font-weight: 600;
+}
+
+.feed-controls select option {
+  background: #0a1019;
+  color: var(--text);
 }
 
 .feed-controls input {
+  flex: 1 1 180px;
   min-width: 165px;
+}
+
+.ev-tags {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.28rem;
+  flex-wrap: wrap;
+  margin-right: 0.4rem;
+  vertical-align: middle;
+}
+
+.ev-tag {
+  font-family: var(--mono);
+  font-size: 0.62rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  padding: 0.07rem 0.34rem;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  background: rgba(141, 162, 190, 0.12);
+  color: var(--text-muted);
+}
+
+.ev-tag-escalation {
+  background: rgba(251, 113, 133, 0.18);
+  border-color: rgba(251, 113, 133, 0.45);
+  color: var(--rose);
+}
+
+.ev-tag-gemini {
+  background: rgba(34, 211, 238, 0.16);
+  border-color: rgba(34, 211, 238, 0.42);
+  color: var(--cyan);
+}
+
+.ev-tag-gemma,
+.ev-tag-ollama {
+  background: rgba(167, 139, 250, 0.16);
+  border-color: rgba(167, 139, 250, 0.42);
+  color: #d8c8ff;
+}
+
+.ev-tag-edr,
+.ev-tag-usb {
+  background: rgba(245, 158, 11, 0.16);
+  border-color: rgba(245, 158, 11, 0.42);
+  color: var(--amber);
+}
+
+.ev-tag-remediation,
+.ev-tag-vault {
+  background: rgba(52, 211, 153, 0.15);
+  border-color: rgba(52, 211, 153, 0.38);
+  color: var(--emerald);
+}
+
+.ev-tag-gap,
+.ev-tag-net {
+  background: rgba(34, 211, 238, 0.12);
+  border-color: rgba(34, 211, 238, 0.32);
+  color: #7dd3fc;
+}
+
+.ev-tag-malware {
+  background: rgba(251, 113, 133, 0.16);
+  border-color: rgba(251, 113, 133, 0.4);
+  color: var(--rose);
 }
 
 .event-feed {

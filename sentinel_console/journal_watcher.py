@@ -10,12 +10,108 @@ import threading
 import time
 from typing import Any, Callable
 
-from .storage import TelemetryStore
+from .storage import ESCALATE_TO_CLOUD_TRUE_RE, TelemetryStore, extract_event_tags
 
 ANOMALY_COUNT_RE = re.compile(r"detected\s+(\d+)\s+anomal", re.IGNORECASE)
+ANOMALY_ITEM_RE = re.compile(
+    r"\[Anomaly\s+(\d+)/(\d+)\]\s+\[([A-Z]+)\]\s+([A-Z0-9_]+)\s*\(([^)]+)\):\s*(.*)",
+    re.IGNORECASE,
+)
 WEBSITE_OK_RE = re.compile(r"\[OK\]\s+Integrity verified\s*\(([^)]+)\)", re.IGNORECASE)
 SENTINEL_PREFIX_RE = re.compile(r"^\[[^\]]+\]\s+\[[^\]]+\]\s+\[([A-Z]+)\]\s+(.*)$")
 AI_COOLDOWN_INIT_RE = re.compile(r"ai advisor initialized successfully.*cooldown:\s*(disabled|(\d+)s)", re.IGNORECASE)
+AI_DIAG_PROVIDER_RE = re.compile(r"Provider:\s*([^\s|\[]+)", re.IGNORECASE)
+AI_DIAG_VERDICT_RE = re.compile(r"Verdict:\s*([A-Z0-9_]+)", re.IGNORECASE)
+AI_DIAG_RISK_RE = re.compile(r"Risk:\s*([A-Z]+)", re.IGNORECASE)
+OLLAMA_GIN_RE = re.compile(
+    r"^\[GIN\]\s+[^|]+\|\s*(\d{3})\s*\|\s*([^|]+?)\s*\|\s*[^|]+\|\s*([A-Z]+)\s+\"([^\"]+)\"",
+)
+
+
+def _parse_ollama_log_line(msg: str, ts: float, cursor: str | None = None) -> dict[str, Any] | None:
+    """Parse high-signal ollama.service journal lines while filtering polling and llama.cpp noise."""
+    low = msg.lower()
+
+    # Drop high-frequency console polling & low-level GGML/llama.cpp slot noise
+    if (
+        '"/api/tags"' in low
+        or '"/api/ps"' in low
+        or '"/api/version"' in low
+        or '"/api/show"' in low
+        or ('head' in low and '"/"' in low)
+        or low.startswith(("slot ", "sched_graph_realloc:", "srv  update_slots:", "srv          stop:", "ggml_", "llama_"))
+        or "model_recommendations.go" in low
+    ):
+        return None
+
+    severity = "info"
+    category = "ollama"
+    title = "Ollama Engine"
+    details: dict[str, Any] = {"raw_level": "INFO"}
+
+    gm = OLLAMA_GIN_RE.match(msg)
+    if gm:
+        code = int(gm.group(1))
+        latency = gm.group(2).strip()
+        method = gm.group(3).upper()
+        endpoint = gm.group(4)
+        details["http_status"] = code
+        details["latency"] = latency
+        details["endpoint"] = f"{method} {endpoint}"
+
+        if endpoint in ("/api/chat", "/api/generate", "/api/embed", "/api/embeddings", "/v1/chat/completions"):
+            if code >= 500:
+                severity = "alert"
+                title = f"Ollama Inference Error (HTTP {code})"
+            elif code >= 400:
+                severity = "warn"
+                title = f"Ollama Request Warning (HTTP {code})"
+            else:
+                severity = "ok"
+                title = f"Ollama Inference ({endpoint}, {latency})"
+        elif endpoint in ("/api/create", "/api/pull", "/api/delete", "/api/copy"):
+            if code >= 400:
+                severity = "warn" if code < 500 else "alert"
+                title = f"Ollama Model Operation Failed (HTTP {code})"
+            else:
+                severity = "ok"
+                title = f"Ollama Model Operation ({method} {endpoint})"
+        else:
+            return None
+    elif any(k in low for k in ("started ollama.service", "stopped ollama.service", "starting ollama.service", "stopping ollama.service")):
+        severity = "warn" if "stopped ollama" in low else "info"
+        title = "Ollama Service Lifecycle"
+    elif any(k in low for k in ("level=error", "out of memory", "cuda error", "oom", "failed to load", "runner process has terminated")):
+        severity = "alert"
+        title = "Ollama Engine Error"
+        details["raw_level"] = "ERROR"
+    elif "level=warn" in low or ("vram" in low and ("insufficient" in low or "fallback" in low)):
+        severity = "warn"
+        title = "Ollama Engine Warning"
+        details["raw_level"] = "WARNING"
+    else:
+        return None
+
+    details["tags"] = extract_event_tags(
+        source="ollama",
+        category=category,
+        title=title,
+        message=msg,
+        details=details,
+    )
+    dedup_basis = cursor or f"ollama|{int(ts)}|{msg}"
+    dedup_key = hashlib.sha256(dedup_basis.encode("utf-8", errors="ignore")).hexdigest()[:28]
+
+    return {
+        "ts": ts,
+        "source": "ollama",
+        "severity": severity,
+        "category": category,
+        "title": title,
+        "message": msg,
+        "details": details,
+        "dedup_key": dedup_key,
+    }
 
 
 def parse_sentinel_log_line(
@@ -24,10 +120,13 @@ def parse_sentinel_log_line(
     ts: float,
     cursor: str | None = None,
 ) -> dict[str, Any] | None:
-    """Classify a journal line from sentinel-healer or website-sentinel into a structured event."""
+    """Classify a journal line from sentinel-healer, website-sentinel, or ollama into a structured event."""
     msg = (raw_message or "").strip()
     if not msg:
         return None
+
+    if source == "ollama":
+        return _parse_ollama_log_line(msg, ts=ts, cursor=cursor)
 
     # Skip noisy sleep heartbeats from filling the running report feed
     if "Sleeping for " in msg and "inotify active" in msg:
@@ -36,7 +135,7 @@ def parse_sentinel_log_line(
     # Clean Sentinel Healer log prefix if present
     level = "INFO"
     body = msg
-    m = re.match(r"^\[[^\]]+\]\s+\[[^\]]+\]\s+\[([A-Z]+)\]\s+(.*)$", msg)
+    m = SENTINEL_PREFIX_RE.match(msg)
     if m:
         level = m.group(1).upper()
         body = m.group(2).strip()
@@ -53,7 +152,7 @@ def parse_sentinel_log_line(
         if (
             "starting website-sentinel" in low
             or "finished website-sentinel" in low
-            or "consumed " in low and "cpu time" in low
+            or ("consumed " in low and "cpu time" in low)
             or "deactivated successfully" in low
             or "succeeded." in low
         ):
@@ -74,7 +173,20 @@ def parse_sentinel_log_line(
             title = "Website Sentinel"
     else:
         # sentinel-healer.service
-        if "real-time kernel edr event detected" in low or "inotify" in low and "detected" in low:
+        am_item = ANOMALY_ITEM_RE.match(body)
+        if am_item:
+            item_sev = am_item.group(3).upper()
+            item_code = am_item.group(4).upper()
+            item_comp = am_item.group(5)
+            severity = "alert" if item_sev == "CRITICAL" else "warn"
+            category = "anomaly"
+            title = f"Anomaly: {item_code}"
+            details["anomaly_code"] = item_code
+            details["anomaly_severity"] = item_sev
+            details["component"] = item_comp
+            if item_code.startswith("EDR_") or "edr_" in item_comp.lower():
+                details["edr_event"] = True
+        elif "real-time kernel edr event detected" in low or ("inotify" in low and "detected" in low):
             severity = "warn"
             category = "edr"
             title = "Kernel EDR Real-Time Trigger"
@@ -96,43 +208,126 @@ def parse_sentinel_log_line(
             severity = "info"
             category = "scan"
             title = "Host & EDR Sweep Started"
-        elif any(k in low for k in ("quarantin", "terminated", "killed", "restored", "rollback", "remediat")):
-            if "completed successfully" in low:
-                severity = "ok"
-                title = "Remediation Completed"
-            else:
-                severity = "warn" if level != "ERROR" else "alert"
-                title = "Automated Remediation"
-            category = "remediation"
         elif "[knowledge gap escalation]" in low:
             severity = "warn"
             category = "knowledge_gap"
-            title = "Knowledge-Gap Escalation Triggered"
+            title = "Knowledge-Gap Agent Escalation"
             details["gap_escalation"] = True
+            details["agent_escalation"] = True
         elif "[knowledge gap]" in low:
             severity = "info"
             category = "knowledge_gap"
             title = "Knowledge Gap Recorded"
             details["knowledge_gap"] = True
-        elif any(k in low for k in ("ai advisor", "ollama", "gemini", "pending_advice", "escalat")):
-            severity = "info" if level == "INFO" else "warn"
+        elif (
+            "auto-escalating" in low
+            or ("cloud escalation" in low and ("backoff" in low or "daily cloud cap" in low or "qualifies" in low))
+            or ("escalating" in low and ("gemini" in low or "cloud" in low or "agent" in low))
+        ):
+            category = "escalation"
+            details["agent_escalation"] = True
+            if "backoff" in low:
+                severity = "info"
+                title = "Cloud Escalation Backoff (Gemini)"
+            elif "daily cloud cap" in low:
+                severity = "warn"
+                title = "Gemini Cloud Escalation Cap Reached"
+            else:
+                severity = "warn"
+                title = "AI Cloud Escalation (Gemini)"
+            if "gemini" in low or "cloud" in low:
+                details["ai_engine"] = "gemini"
+        elif "[ai advisor diagnosis]" in low:
             category = "ai_advisor"
-            title = "Hybrid AI Advisor"
-            cm = AI_COOLDOWN_INIT_RE.search(body)
-            if cm:
-                cd_token = cm.group(1).lower()
-                if cd_token == "disabled":
-                    details["ai_cooldown_enabled"] = False
-                    details["ai_cooldown_seconds"] = 0
-                else:
-                    cd_secs = int(cm.group(2))
-                    details["ai_cooldown_enabled"] = cd_secs > 0
-                    details["ai_cooldown_seconds"] = cd_secs
+            pm = AI_DIAG_PROVIDER_RE.search(body)
+            vm = AI_DIAG_VERDICT_RE.search(body)
+            rm = AI_DIAG_RISK_RE.search(body)
+            provider = pm.group(1) if pm else ""
+            verdict = vm.group(1).upper() if vm else ""
+            risk = rm.group(1).upper() if rm else ""
+            if provider:
+                details["model"] = provider
+            if verdict:
+                details["verdict"] = verdict
+            if risk:
+                details["risk_level"] = risk
+            if "gemini" in provider.lower() or "cloud fallback (gemini)" in low:
+                details["ai_engine"] = "gemini"
+                engine_label = "Gemini Cloud"
+            elif "gemma" in provider.lower() or "gemma" in low:
+                details["ai_engine"] = "gemma"
+                engine_label = f"Gemma ({provider})" if provider else "Gemma Local"
+            else:
+                engine_label = provider or "Hybrid AI"
+            title = f"AI Diagnosis: {engine_label}" + (f" [{verdict}]" if verdict else "")
+            if risk == "CRITICAL" or verdict == "MALICIOUS":
+                severity = "alert"
+            elif verdict == "BENIGN_OS_ACTIVITY":
+                severity = "ok"
+            else:
+                severity = "warn"
+            if ESCALATE_TO_CLOUD_TRUE_RE.search(body):
+                details["agent_escalation"] = True
+                details["escalation_requested"] = True
+        elif any(k in low for k in ("ai advisor", "ollama", "gemini", "gemma", "pending_advice")):
+            category = "ai_advisor"
+            if "gemini" in low and any(k in low for k in ("failed", "error", "not initialized", "unavailable")):
+                severity = "alert" if level in ("ERROR", "CRITICAL") else "warn"
+                title = "Gemini API Consultation Issue"
+                details["ai_engine"] = "gemini"
+            elif "ollama" in low and any(k in low for k in ("http error", "unreachable", "failed", "empty message", "timed out")):
+                severity = "warn" if level != "ERROR" else "alert"
+                title = "Ollama Consultation Issue"
+                details["ai_engine"] = "ollama"
+            elif "consulting local ollama" in low:
+                severity = "info"
+                title = "Consulting Local Ollama (Gemma)"
+                details["ai_engine"] = "gemma" if "gemma" in low else "ollama"
+            elif "autonomously applied config rule" in low:
+                severity = "ok"
+                title = "AI Autonomous Config Rule Applied"
+            elif "autonomous remediation authorized" in low:
+                severity = "info"
+                title = "AI Autonomous Remediation Authorized"
+            elif "blocked unsafe" in low:
+                severity = "warn"
+                title = "AI Validator Blocked Unsafe Action"
+            elif "pending_advice" in low:
+                severity = "info"
+                title = "Pending AI Advice Updated"
+            elif "ai advisor initialized successfully" in low:
+                severity = "info"
+                title = "AI Advisor Initialized"
+                cm = AI_COOLDOWN_INIT_RE.search(body)
+                if cm:
+                    cd_token = cm.group(1).lower()
+                    if cd_token == "disabled":
+                        details["ai_cooldown_enabled"] = False
+                        details["ai_cooldown_seconds"] = 0
+                    else:
+                        cd_secs = int(cm.group(2))
+                        details["ai_cooldown_enabled"] = cd_secs > 0
+                        details["ai_cooldown_seconds"] = cd_secs
+            else:
+                severity = "alert" if level in ("ERROR", "CRITICAL") else ("info" if level == "INFO" else "warn")
+                title = "Hybrid AI Advisor"
+        elif any(k in low for k in ("quarantin", "terminated", "killed", "restored", "rollback", "remediat", "restoring clean")):
+            if "completed successfully" in low or "successfully recovered" in low:
+                severity = "ok"
+                title = "Remediation Completed"
+            else:
+                severity = "warn" if level not in ("ERROR", "ERR", "CRITICAL") else "alert"
+                title = "Automated Remediation"
+            category = "remediation"
+        elif any(k in low for k in ("vaulted clean backup", "vault backup", "forensic ledger", "sha-256 file baseline")):
+            severity = "alert" if level in ("ERROR", "ERR", "CRITICAL") else ("warn" if level == "WARNING" else "ok")
+            category = "vault_ledger"
+            title = "Vault & Forensic Ledger"
         elif any(k in low for k in ("off-box", "telegram", "webhook", "ntfy", "syslog")):
             severity = "info" if level == "INFO" else "warn"
             category = "alerting"
             title = "Off-Box Alerting"
-        elif level in ("ERROR", "CRITICAL"):
+        elif level in ("ERROR", "ERR", "CRITICAL"):
             severity = "alert"
             category = "error"
             title = "Sentinel Error"
@@ -140,6 +335,14 @@ def parse_sentinel_log_line(
             severity = "warn"
             category = "warning"
             title = "Sentinel Warning"
+
+    details["tags"] = extract_event_tags(
+        source=source,
+        category=category,
+        title=title,
+        message=body,
+        details=details,
+    )
 
     dedup_basis = cursor or f"{source}|{int(ts)}|{body}"
     dedup_key = hashlib.sha256(dedup_basis.encode("utf-8", errors="ignore")).hexdigest()[:28]
@@ -194,6 +397,7 @@ class JournalWatcher:
         # Backfill recent journal history once synchronously (fast) so UI immediately has rich reports
         self._backfill(["journalctl", "-u", "sentinel-healer.service", "-n", "120", "-o", "json", "--no-pager"], "sentinel-healer")
         self._backfill(["journalctl", "--user", "-u", "website-sentinel.service", "-n", "60", "-o", "json", "--no-pager"], "website-sentinel")
+        self._backfill(["journalctl", "-u", "ollama.service", "-n", "120", "-o", "json", "--no-pager"], "ollama")
 
         # Start live followers
         t1 = threading.Thread(
@@ -208,7 +412,13 @@ class JournalWatcher:
             daemon=True,
             name="journal-website-sentinel",
         )
-        self._threads = [t1, t2]
+        t3 = threading.Thread(
+            target=self._follow_loop,
+            args=(["journalctl", "-u", "ollama.service", "-f", "-n", "0", "-o", "json"], "ollama"),
+            daemon=True,
+            name="journal-ollama",
+        )
+        self._threads = [t1, t2, t3]
         for t in self._threads:
             t.start()
 

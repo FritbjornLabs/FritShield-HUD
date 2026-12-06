@@ -304,6 +304,86 @@ class TestLocalAPIServer(unittest.TestCase):
                 self.assertIn("monitor-toggle-btn", html)
                 self.assertIn("monitor-modal", html)
                 self.assertIn("paused-banner", html)
+                for expected_filter_token in (
+                    'value="agent-escalations"',
+                    'value="gemini"',
+                    'value="gemma"',
+                    'value="ollama"',
+                    'id="filter-category"',
+                    'id="filter-window"',
+                    'id="filter-reset"',
+                    'value="warn_alert"',
+                    'value="non_ok"',
+                ):
+                    self.assertIn(expected_filter_token, html)
+
+                # 2b. Seed diverse events and verify expanded /api/v1/events query filters
+                now_ts = time.time()
+                runtime.store.add_event(
+                    ts=now_ts - 60,
+                    source="sentinel-healer",
+                    severity="warn",
+                    category="escalation",
+                    title="AI Cloud Escalation (Gemini)",
+                    message="[AI Advisor] Auto-escalating 'usbguard:USBGUARD_DEVICE_BLOCKED' to Gemini Flash-Lite...",
+                    details={"agent_escalation": True, "ai_engine": "gemini"},
+                    dedup_key="api-esc-1",
+                )
+                runtime.store.add_event(
+                    ts=now_ts - 30,
+                    source="sentinel-healer",
+                    severity="warn",
+                    category="ai_advisor",
+                    title="AI Diagnosis: Gemma (gemma4-fast) [SUSPICIOUS]",
+                    message='[AI Advisor Diagnosis] Provider: gemma4-fast [$0.00 (Local Ollama)] | "escalate_to_cloud": false',
+                    details={"ai_engine": "gemma"},
+                    dedup_key="api-gemma-1",
+                )
+                runtime.store.add_event(
+                    ts=now_ts - 15,
+                    source="ollama",
+                    severity="alert",
+                    category="ollama",
+                    title="Ollama Inference Error (HTTP 500)",
+                    message='[GIN] 2026/12/05 - 22:20:15 | 500 | 5.84s | 127.0.0.1 | POST "/api/chat"',
+                    dedup_key="api-ollama-1",
+                )
+                runtime.store.add_event(
+                    ts=now_ts - 7200,
+                    source="sentinel-healer",
+                    severity="ok",
+                    category="scan",
+                    title="Host Sweep Nominal (HEALTHY)",
+                    message="Local System Sentinel: All checks nominal (HEALTHY).",
+                    dedup_key="api-old-ok",
+                )
+
+                with urllib.request.urlopen(f"{base}/api/v1/events?source=agent-escalations", timeout=3) as resp:
+                    esc_evs = json.loads(resp.read().decode("utf-8"))["events"]
+                self.assertEqual(len(esc_evs), 1)
+                self.assertEqual(esc_evs[0]["title"], "AI Cloud Escalation (Gemini)")
+
+                with urllib.request.urlopen(f"{base}/api/v1/events?source=gemini", timeout=3) as resp:
+                    gem_evs = json.loads(resp.read().decode("utf-8"))["events"]
+                self.assertEqual(len(gem_evs), 1)
+
+                with urllib.request.urlopen(f"{base}/api/v1/events?source=gemma", timeout=3) as resp:
+                    gemma_evs = json.loads(resp.read().decode("utf-8"))["events"]
+                self.assertEqual(len(gemma_evs), 1)
+                self.assertIn("gemma", gemma_evs[0]["details"]["tags"])
+
+                with urllib.request.urlopen(f"{base}/api/v1/events?source=ollama&severity=warn_alert", timeout=3) as resp:
+                    ol_evs = json.loads(resp.read().decode("utf-8"))["events"]
+                self.assertEqual(len(ol_evs), 2)  # gemma/Local Ollama + ollama HTTP 500
+
+                with urllib.request.urlopen(f"{base}/api/v1/events?category=usb&since_sec=900", timeout=3) as resp:
+                    usb_evs = json.loads(resp.read().decode("utf-8"))["events"]
+                self.assertEqual(len(usb_evs), 1)
+
+                with urllib.request.urlopen(f"{base}/api/v1/events?severity=non_ok", timeout=3) as resp:
+                    non_ok_evs = json.loads(resp.read().decode("utf-8"))["events"]
+                self.assertTrue(all(ev["severity"] != "ok" for ev in non_ok_evs))
+                self.assertEqual(len(non_ok_evs), 3)
 
                 # 3. Telemetry, Cooldown, Monitoring & OpenAPI endpoints
                 with urllib.request.urlopen(f"{base}/api/v1/telemetry/current", timeout=3) as resp:
@@ -695,6 +775,146 @@ class TestKnowledgeLoopConsoleIntegration(unittest.TestCase):
                 "rebuild-gemma-models",
             ):
                 self.assertIn(expected_id, action_ids)
+
+
+class TestExpandedActivityStreamFilters(unittest.TestCase):
+    def test_parses_ai_engines_escalations_anomalies_and_ollama_logs(self) -> None:
+        now = time.time()
+
+        # 1. Gemini cloud auto-escalation
+        ev_cloud_esc = parse_sentinel_log_line(
+            "[2026-12-06 01:26:46] [sentinel-agent] [WARNING] [AI Advisor] Auto-escalating 'usbguard:blocked_device:USBGUARD_DEVICE_BLOCKED' to Gemini Flash-Lite (severity=HIGH >= HIGH, reason: Local AI requested cloud second-opinion)...",
+            source="sentinel-healer",
+            ts=now,
+        )
+        assert ev_cloud_esc is not None
+        self.assertEqual(ev_cloud_esc["category"], "escalation")
+        self.assertIn("escalation", ev_cloud_esc["details"]["tags"])
+        self.assertIn("gemini", ev_cloud_esc["details"]["tags"])
+        self.assertIn("usb", ev_cloud_esc["details"]["tags"])
+
+        # 2. Local Gemma diagnosis with escalate_to_cloud: false MUST NOT be tagged as escalation
+        ev_gemma_local = parse_sentinel_log_line(
+            '[2026-12-06 02:02:56] [sentinel-agent] [WARNING] [AI Advisor Diagnosis] Provider: gemma4-fast [$0.00 (Local Ollama)] | Component: usbguard:blocked_device | Code: USBGUARD_DEVICE_BLOCKED | Verdict: SUSPICIOUS | Root Cause: test | Risk: LOW | Confidence: 0.90 | {"ai_advice": {"escalate_to_cloud": false}}',
+            source="sentinel-healer",
+            ts=now + 1,
+        )
+        assert ev_gemma_local is not None
+        self.assertEqual(ev_gemma_local["category"], "ai_advisor")
+        self.assertIn("gemma", ev_gemma_local["details"]["tags"])
+        self.assertIn("ollama", ev_gemma_local["details"]["tags"])
+        self.assertNotIn("escalation", ev_gemma_local["details"]["tags"])
+        self.assertNotIn("gemini", ev_gemma_local["details"]["tags"])
+
+        # 3. Local Gemma diagnosis with escalate_to_cloud: true IS tagged as escalation
+        ev_gemma_req_esc = parse_sentinel_log_line(
+            '[2026-12-06 01:26:46] [sentinel-agent] [WARNING] [AI Advisor Diagnosis] Provider: gemma4-fast [$0.00 (Local Ollama)] | Component: usbguard:blocked_device | Code: USBGUARD_DEVICE_BLOCKED | Verdict: SUSPICIOUS | Root Cause: test | Risk: HIGH | Confidence: 1.00 | {"ai_advice": {"escalate_to_cloud": true}}',
+            source="sentinel-healer",
+            ts=now + 2,
+        )
+        assert ev_gemma_req_esc is not None
+        self.assertIn("escalation", ev_gemma_req_esc["details"]["tags"])
+        self.assertIn("gemma", ev_gemma_req_esc["details"]["tags"])
+
+        # 4. Individual [Anomaly 1/3] [CRITICAL] EDR item
+        ev_anom_item = parse_sentinel_log_line(
+            "[2026-12-06 04:50:38] [sentinel-agent] [WARNING] [Anomaly 1/2] [CRITICAL] EDR_TEMP_EXECUTABLE_DROPPED (edr_inotify:/tmp/dropper): Real-time inotify detected executable/ELF dropped in temp path",
+            source="sentinel-healer",
+            ts=now + 3,
+        )
+        assert ev_anom_item is not None
+        self.assertEqual(ev_anom_item["category"], "anomaly")
+        self.assertEqual(ev_anom_item["severity"], "alert")
+        self.assertEqual(ev_anom_item["title"], "Anomaly: EDR_TEMP_EXECUTABLE_DROPPED")
+        self.assertIn("edr", ev_anom_item["details"]["tags"])
+
+        # 4b. Routine scan start & AI startup banner must not pollute EDR/Network/Gemini filters
+        ev_sweep = parse_sentinel_log_line(
+            "[2026-12-06 17:26:26] [sentinel-agent] [INFO] Starting Local System Sentinel, Kernel EDR & Network Share scan...",
+            source="sentinel-healer",
+            ts=now + 3.5,
+        )
+        assert ev_sweep is not None
+        self.assertEqual(ev_sweep["category"], "scan")
+        self.assertNotIn("edr", ev_sweep["details"]["tags"])
+        self.assertNotIn("network", ev_sweep["details"]["tags"])
+
+        ev_init = parse_sentinel_log_line(
+            "[2026-12-06 04:54:51] [sentinel-agent] [INFO] AI Advisor initialized successfully (provider: 'ollama_first', ollama: 'gemma4-fast', daily cloud cap: 10).",
+            source="sentinel-healer",
+            ts=now + 3.6,
+        )
+        assert ev_init is not None
+        self.assertIn("gemma", ev_init["details"]["tags"])
+        self.assertIn("ollama", ev_init["details"]["tags"])
+        self.assertNotIn("gemini", ev_init["details"]["tags"])
+
+        # 5. Ollama service parser: drops polling noise, captures inference & errors
+        self.assertIsNone(
+            parse_sentinel_log_line(
+                '[GIN] 2026/12/06 - 13:33:18 | 200 | 8.31ms | 127.0.0.1 | GET "/api/tags"',
+                source="ollama",
+                ts=now + 4,
+            )
+        )
+        self.assertIsNone(
+            parse_sentinel_log_line(
+                "slot launch_slot_: id  0 | task 1936 | processing task, is_child = 0",
+                source="ollama",
+                ts=now + 5,
+            )
+        )
+        ev_ol_ok = parse_sentinel_log_line(
+            '[GIN] 2026/12/06 - 13:35:00 | 200 | 2.14s | 127.0.0.1 | POST "/api/chat"',
+            source="ollama",
+            ts=now + 6,
+        )
+        assert ev_ol_ok is not None
+        self.assertEqual(ev_ol_ok["source"], "ollama")
+        self.assertEqual(ev_ol_ok["severity"], "ok")
+        self.assertIn("ollama", ev_ol_ok["details"]["tags"])
+
+        ev_ol_err = parse_sentinel_log_line(
+            '[GIN] 2026/12/05 - 22:20:15 | 500 | 5.84s | 127.0.0.1 | POST "/api/chat"',
+            source="ollama",
+            ts=now + 7,
+        )
+        assert ev_ol_err is not None
+        self.assertEqual(ev_ol_err["severity"], "alert")
+        self.assertIn("HTTP 500", ev_ol_err["title"])
+
+    def test_storage_filters_legacy_untagged_rows(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            store = TelemetryStore(Path(td) / "legacy.db", retention_hours=24)
+            try:
+                now = time.time()
+                # Insert legacy row directly into SQLite without tags in details_json
+                with store._lock:
+                    store._conn.execute(
+                        """
+                        INSERT INTO events (ts, source, severity, category, title, message, details_json, dedup_key)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            now - 10,
+                            "actions",
+                            "info",
+                            "operator",
+                            "Launched: Escalate Gaps -> Cloud",
+                            "Opened gnome-terminal running `python3 scripts/train_gemma_from_gaps.py --escalate cloud`",
+                            json.dumps({"action_id": "escalate-gaps-cloud"}),
+                            "legacy-1",
+                        ),
+                    )
+                    store._conn.commit()
+
+                for src_filter in ("agent-escalations", "gemini", "gemma", "knowledge-gap", "actions"):
+                    rows = store.list_events(source=src_filter)
+                    self.assertEqual(len(rows), 1, f"Expected legacy row to match source={src_filter}")
+                    self.assertIn("escalation", rows[0]["details"]["tags"])
+                    self.assertIn("gemini", rows[0]["details"]["tags"])
+            finally:
+                store.close()
 
 
 if __name__ == "__main__":

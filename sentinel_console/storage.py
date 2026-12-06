@@ -3,11 +3,280 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import threading
 import time
 from pathlib import Path
 from typing import Any
+
+ESCALATE_TO_CLOUD_TRUE_RE = re.compile(r"\"?escalate_to_cloud\"?\s*[:=]\s*true\b", re.IGNORECASE)
+
+
+def extract_event_tags(
+    *,
+    source: str,
+    category: str,
+    title: str,
+    message: str,
+    details: dict[str, Any] | None = None,
+) -> list[str]:
+    """Derive canonical technician triage tags for an event across sources and AI engines."""
+    det = details or {}
+    action_id = str(det.get("action_id") or "")
+    text = f"{title} {message} {action_id}".lower()
+    tags: list[str] = []
+
+    def add(tag: str) -> None:
+        if tag not in tags:
+            tags.append(tag)
+
+    # Agent & Cloud Escalations (avoid false matches on '"escalate_to_cloud": false')
+    if (
+        det.get("gap_escalation")
+        or det.get("agent_escalation")
+        or det.get("escalation_requested")
+        or category == "escalation"
+        or "[knowledge gap escalation]" in text
+        or "auto-escalat" in text
+        or "cloud escalation" in text
+        or "escalate gaps" in text
+        or "escalate-gaps" in text
+        or "escalate advice" in text
+        or "escalate-advice" in text
+        or "agent handoff" in text
+        or "handoff packet" in text
+        or bool(ESCALATE_TO_CLOUD_TRUE_RE.search(text))
+    ):
+        add("escalation")
+
+    # AI engines: Gemini (Cloud), Gemma (Local), Ollama
+    if (
+        det.get("ai_engine") == "gemini"
+        or "gemini" in text
+        or "cloud fallback (gemini)" in text
+        or "cloud escalation" in text
+        or ("daily cloud cap" in text and "reached" in text)
+        or "escalate-gaps-cloud" in text
+        or "escalate gaps -> cloud" in text
+        or "--escalate cloud" in text
+        or "cloud_skill_patch" in text
+        or "escalate-advice" in text
+    ):
+        add("gemini")
+
+    if (
+        det.get("ai_engine") == "gemma"
+        or "gemma" in text
+        or "run-gemma-drills" in text
+        or "rebuild-gemma-models" in text
+    ):
+        add("gemma")
+
+    if source == "ollama" or category == "ollama" or "ollama" in text:
+        add("ollama")
+
+    if (
+        category in ("ai_advisor", "escalation")
+        or "ai advisor" in text
+        or "pending_advice" in text
+        or "ai cooldown" in text
+    ):
+        add("ai_advisor")
+
+    if (
+        category == "knowledge_gap"
+        or det.get("knowledge_gap")
+        or det.get("gap_escalation")
+        or "knowledge gap" in text
+        or "knowledge_gap" in text
+        or "knowledgebank" in text
+        or "from_gaps" in text
+        or "escalate gaps" in text
+        or "escalate-gaps" in text
+        or "gemma drill" in text
+        or "run-gemma-drills" in text
+    ):
+        add("knowledge_gap")
+
+    if category != "scan" and (
+        category == "edr"
+        or det.get("edr_event")
+        or "kernel edr" in text
+        or "edr_" in text
+        or "edr_inotify" in text
+        or "edr_audit" in text
+        or "auditd" in text
+        or "inotify" in text
+    ):
+        add("edr")
+
+    if category == "anomaly" or det.get("anomalies") or "[anomaly " in text:
+        add("anomaly")
+
+    if category == "remediation" or any(
+        k in text
+        for k in (
+            "remediat",
+            "quarantin",
+            "rollback",
+            "restoring clean",
+            "blocked unsafe",
+            "autonomously applied config rule",
+        )
+    ):
+        add("remediation")
+
+    if source == "website-sentinel" or category == "website" or "website-sentinel" in text or "website sentinel" in text:
+        add("website")
+
+    if "usbguard" in text or "unauthorized peripheral" in text or "allowed_usb_ids" in text:
+        add("usb")
+
+    if category != "scan" and any(
+        k in text
+        for k in ("ufw", "iptables", "ip6tables", "listening_port", "listening port", "network share", "samba", "firewall")
+    ):
+        add("network")
+
+    if any(k in text for k in ("clamav", "clamd", "freshclam", "malware", "rootkit", "virus")):
+        add("malware")
+
+    if category == "vault_ledger" or any(
+        k in text
+        for k in ("vault", "forensic ledger", "forensic_ledger", "golden-master", "verify-ledger", "sha-256 file baseline")
+    ):
+        add("vault_ledger")
+
+    if category == "alerting" or any(k in text for k in ("off-box", "telegram", "webhook", "ntfy", "syslog", "test-alert")):
+        add("alerting")
+
+    if category == "scan":
+        add("scan")
+
+    if category in ("daemon", "monitoring") or any(
+        k in text
+        for k in (
+            "game mode",
+            "loaded configuration",
+            "enforcement mode active",
+            "started sentinel-healer",
+            "stopped sentinel-healer",
+            "started ollama",
+            "stopped ollama",
+        )
+    ):
+        add("lifecycle")
+
+    if source == "actions" or category == "operator":
+        add("operator")
+
+    return tags
+
+
+def event_matches_filter(
+    event: dict[str, Any],
+    *,
+    source: str | None = None,
+    category: str | None = None,
+    severity: str | None = None,
+    search: str | None = None,
+) -> bool:
+    """Evaluate combined technician filters (source/AI engine, category, severity, and search) against an event."""
+    details = event.get("details") if isinstance(event.get("details"), dict) else {}
+    tags = details.get("tags")
+    if not isinstance(tags, list) or not tags:
+        tags = extract_event_tags(
+            source=str(event.get("source") or ""),
+            category=str(event.get("category") or ""),
+            title=str(event.get("title") or ""),
+            message=str(event.get("message") or ""),
+            details=details,
+        )
+    tag_set = set(str(t) for t in tags)
+
+    src_f = (source or "all").strip().lower()
+    if src_f and src_f != "all":
+        if src_f == "agent-escalations":
+            if "escalation" not in tag_set:
+                return False
+        elif src_f == "gemini":
+            if "gemini" not in tag_set:
+                return False
+        elif src_f == "gemma":
+            if "gemma" not in tag_set:
+                return False
+        elif src_f == "ollama":
+            if event.get("source") != "ollama" and "ollama" not in tag_set:
+                return False
+        elif src_f == "ai-advisor":
+            if not (tag_set & {"ai_advisor", "escalation", "gemini", "gemma", "ollama", "knowledge_gap"}):
+                return False
+        elif src_f == "knowledge-gap":
+            if "knowledge_gap" not in tag_set:
+                return False
+        else:
+            if str(event.get("source") or "").lower() != src_f:
+                return False
+
+    cat_f = (category or "all").strip().lower()
+    if cat_f and cat_f != "all":
+        if cat_f == "ollama_engine":
+            if event.get("source") != "ollama" and "ollama" not in tag_set:
+                return False
+        elif cat_f == "issues":
+            if event.get("severity") not in ("warn", "alert") and event.get("category") not in ("error", "warning"):
+                return False
+        elif cat_f in (
+            "escalation",
+            "ai_advisor",
+            "knowledge_gap",
+            "edr",
+            "anomaly",
+            "remediation",
+            "website",
+            "usb",
+            "network",
+            "malware",
+            "vault_ledger",
+            "scan",
+            "alerting",
+            "lifecycle",
+            "operator",
+        ):
+            if cat_f not in tag_set and str(event.get("category") or "").lower() != cat_f:
+                return False
+        else:
+            if str(event.get("category") or "").lower() != cat_f and cat_f not in tag_set:
+                return False
+
+    sev_f = (severity or "all").strip().lower()
+    if sev_f and sev_f != "all":
+        ev_sev = str(event.get("severity") or "").lower()
+        if sev_f == "warn_alert":
+            if ev_sev not in ("warn", "alert"):
+                return False
+        elif sev_f == "non_ok":
+            if ev_sev == "ok":
+                return False
+        elif ev_sev != sev_f:
+            return False
+
+    q = (search or "").strip().lower()
+    if q:
+        haystack = " ".join(
+            [
+                str(event.get("title") or ""),
+                str(event.get("message") or ""),
+                str(event.get("category") or ""),
+                str(event.get("source") or ""),
+                " ".join(tag_set),
+            ]
+        ).lower()
+        if q not in haystack:
+            return False
+
+    return True
 
 
 class TelemetryStore:
@@ -68,6 +337,7 @@ class TelemetryStore:
             )
             self._conn.execute("CREATE INDEX IF NOT EXISTS idx_events_ts ON events(ts DESC);")
             self._conn.execute("CREATE INDEX IF NOT EXISTS idx_events_source ON events(source, ts DESC);")
+            self._conn.execute("CREATE INDEX IF NOT EXISTS idx_events_category ON events(category, ts DESC);")
             self._conn.commit()
 
     def record_metric(self, point: dict[str, Any]) -> None:
@@ -181,7 +451,16 @@ class TelemetryStore:
         details: dict[str, Any] | None = None,
         dedup_key: str | None = None,
     ) -> dict[str, Any] | None:
-        details_json = json.dumps(details, separators=(",", ":")) if details else None
+        det = dict(details) if details else {}
+        if not det.get("tags"):
+            det["tags"] = extract_event_tags(
+                source=source,
+                category=category,
+                title=title,
+                message=message,
+                details=det,
+            )
+        details_json = json.dumps(det, separators=(",", ":")) if det else None
         with self._lock:
             try:
                 cur = self._conn.execute(
@@ -204,7 +483,7 @@ class TelemetryStore:
             "category": category,
             "title": title,
             "message": message,
-            "details": details or {},
+            "details": det,
         }
 
     def list_events(
@@ -214,46 +493,81 @@ class TelemetryStore:
         severity: str | None = None,
         search: str | None = None,
         since_ts: float | None = None,
+        category: str | None = None,
     ) -> list[dict[str, Any]]:
         limit = max(1, min(1000, int(limit)))
+        src_norm = (source or "all").strip().lower()
+        cat_norm = (category or "all").strip().lower()
+        sev_norm = (severity or "all").strip().lower()
+        search_norm = (search or "").strip()
+
         clauses: list[str] = []
         params: list[Any] = []
-        if source and source != "all":
+
+        # Push exact raw-source and severity/time predicates into SQLite when possible
+        virtual_sources = {"all", "agent-escalations", "gemini", "gemma", "ollama", "ai-advisor", "knowledge-gap"}
+        if src_norm and src_norm not in virtual_sources:
             clauses.append("source = ?")
-            params.append(source)
-        if severity and severity != "all":
+            params.append(src_norm)
+
+        if sev_norm == "warn_alert":
+            clauses.append("severity IN ('warn', 'alert')")
+        elif sev_norm == "non_ok":
+            clauses.append("severity != 'ok'")
+        elif sev_norm and sev_norm != "all":
             clauses.append("severity = ?")
-            params.append(severity)
+            params.append(sev_norm)
+
         if since_ts is not None:
             clauses.append("ts >= ?")
             params.append(float(since_ts))
-        if search:
-            clauses.append("(title LIKE ? OR message LIKE ? OR category LIKE ?)")
-            like = f"%{search}%"
-            params.extend([like, like, like])
+
+        needs_post_filter = (
+            (src_norm in virtual_sources and src_norm != "all")
+            or (cat_norm not in ("", "all"))
+            or bool(search_norm)
+        )
 
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
-        query = f"""
-            SELECT id, ts, source, severity, category, title, message, details_json
-            FROM events
-            {where}
-            ORDER BY ts DESC, id DESC
-            LIMIT ?
-        """
-        params.append(limit)
-        with self._lock:
-            rows = self._conn.execute(query, params).fetchall()
+        if needs_post_filter:
+            query = f"""
+                SELECT id, ts, source, severity, category, title, message, details_json
+                FROM events
+                {where}
+                ORDER BY ts DESC, id DESC
+            """
+            exec_params = tuple(params)
+        else:
+            query = f"""
+                SELECT id, ts, source, severity, category, title, message, details_json
+                FROM events
+                {where}
+                ORDER BY ts DESC, id DESC
+                LIMIT ?
+            """
+            exec_params = (*params, limit)
 
         results: list[dict[str, Any]] = []
-        for r in rows:
-            details = {}
-            if r["details_json"]:
-                try:
-                    details = json.loads(r["details_json"])
-                except Exception:
-                    details = {}
-            results.append(
-                {
+        with self._lock:
+            cur = self._conn.execute(query, exec_params)
+            for r in cur:
+                details: dict[str, Any] = {}
+                if r["details_json"]:
+                    try:
+                        parsed_det = json.loads(r["details_json"])
+                        if isinstance(parsed_det, dict):
+                            details = parsed_det
+                    except Exception:
+                        details = {}
+                if not details.get("tags"):
+                    details["tags"] = extract_event_tags(
+                        source=r["source"],
+                        category=r["category"],
+                        title=r["title"],
+                        message=r["message"],
+                        details=details,
+                    )
+                item = {
                     "id": r["id"],
                     "ts": r["ts"],
                     "source": r["source"],
@@ -263,7 +577,18 @@ class TelemetryStore:
                     "message": r["message"],
                     "details": details,
                 }
-            )
+                if needs_post_filter and not event_matches_filter(
+                    item,
+                    source=src_norm,
+                    category=cat_norm,
+                    severity=sev_norm,
+                    search=search_norm,
+                ):
+                    continue
+                results.append(item)
+                if len(results) >= limit:
+                    break
+
         return results
 
     def event_counts_since(self, since_ts: float) -> dict[str, int]:
