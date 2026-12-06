@@ -805,11 +805,67 @@ def build_openapi_spec(host: str, port: int) -> dict[str, Any]:
             },
             "/api/v1/events": {
                 "get": {
-                    "summary": "Running-style report feed from sentinel-healer, website-sentinel, and actions",
+                    "summary": "Running-style report feed from sentinel-healer, website-sentinel, ollama, and operator launches with technician triage filters",
                     "parameters": [
                         {"name": "limit", "in": "query", "schema": {"type": "integer", "default": 150}},
-                        {"name": "source", "in": "query", "schema": {"type": "string", "default": "all"}},
-                        {"name": "severity", "in": "query", "schema": {"type": "string", "default": "all"}},
+                        {
+                            "name": "source",
+                            "in": "query",
+                            "schema": {
+                                "type": "string",
+                                "default": "all",
+                                "enum": [
+                                    "all",
+                                    "sentinel-healer",
+                                    "website-sentinel",
+                                    "ollama",
+                                    "actions",
+                                    "agent-escalations",
+                                    "gemini",
+                                    "gemma",
+                                    "ai-advisor",
+                                    "knowledge-gap",
+                                ],
+                            },
+                        },
+                        {
+                            "name": "category",
+                            "in": "query",
+                            "schema": {
+                                "type": "string",
+                                "default": "all",
+                                "enum": [
+                                    "all",
+                                    "escalation",
+                                    "ai_advisor",
+                                    "knowledge_gap",
+                                    "ollama_engine",
+                                    "edr",
+                                    "anomaly",
+                                    "remediation",
+                                    "website",
+                                    "usb",
+                                    "network",
+                                    "malware",
+                                    "vault_ledger",
+                                    "scan",
+                                    "alerting",
+                                    "lifecycle",
+                                    "operator",
+                                    "issues",
+                                ],
+                            },
+                        },
+                        {
+                            "name": "severity",
+                            "in": "query",
+                            "schema": {
+                                "type": "string",
+                                "default": "all",
+                                "enum": ["all", "alert", "warn_alert", "warn", "info", "ok", "non_ok"],
+                            },
+                        },
+                        {"name": "since_sec", "in": "query", "schema": {"type": "integer"}},
                         {"name": "q", "in": "query", "schema": {"type": "string"}},
                     ],
                 }
@@ -1025,11 +1081,31 @@ def make_handler(runtime: ConsoleRuntime) -> type[BaseHTTPRequestHandler]:
                 return
 
             if path == "/api/v1/events":
-                limit = int((qs.get("limit") or ["150"])[0])
+                try:
+                    limit = int((qs.get("limit") or ["150"])[0])
+                except ValueError:
+                    limit = 150
                 source = (qs.get("source") or ["all"])[0]
+                category = (qs.get("category") or ["all"])[0]
                 severity = (qs.get("severity") or ["all"])[0]
                 q_str = (qs.get("q") or [""])[0].strip() or None
-                events = runtime.store.list_events(limit=limit, source=source, severity=severity, search=q_str)
+                since_ts: float | None = None
+                raw_since = (qs.get("since_sec") or [""])[0].strip()
+                if raw_since and raw_since != "all":
+                    try:
+                        since_sec = int(raw_since)
+                        if since_sec > 0:
+                            since_ts = time.time() - since_sec
+                    except ValueError:
+                        since_ts = None
+                events = runtime.store.list_events(
+                    limit=limit,
+                    source=source,
+                    category=category,
+                    severity=severity,
+                    search=q_str,
+                    since_ts=since_ts,
+                )
                 self._send_json(HTTPStatus.OK, {"count": len(events), "events": events})
                 return
 

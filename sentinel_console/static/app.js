@@ -17,6 +17,8 @@
     sse: null,
     lastTelemetryAt: 0,
     hoverIndex: {},
+    eventsRequestSeq: 0,
+    searchDebounceTimer: null,
   };
 
   function showBannerNotice(htmlMsg) {
@@ -741,35 +743,308 @@
   }
 
   // ---------- Running Activity Feed ----------
-  function renderEvents() {
-    const srcFilter = document.getElementById("filter-source").value;
-    const sevFilter = document.getElementById("filter-severity").value;
-    const q = document.getElementById("filter-search").value.trim().toLowerCase();
+  const TAG_BADGE_SPEC = [
+    ["escalation", "ESCALATION", "ev-tag-escalation"],
+    ["gemini", "GEMINI", "ev-tag-gemini"],
+    ["gemma", "GEMMA", "ev-tag-gemma"],
+    ["ollama", "OLLAMA", "ev-tag-ollama"],
+    ["knowledge_gap", "GAP", "ev-tag-gap"],
+    ["edr", "EDR", "ev-tag-edr"],
+    ["usb", "USB", "ev-tag-usb"],
+    ["malware", "CLAMAV", "ev-tag-malware"],
+    ["remediation", "REMEDIATION", "ev-tag-remediation"],
+    ["vault_ledger", "VAULT", "ev-tag-vault"],
+    ["network", "NET", "ev-tag-net"],
+    ["alerting", "ALERTING", "ev-tag-gap"],
+  ];
 
-    const filtered = state.events.filter((e) => {
-      if (srcFilter !== "all" && e.source !== srcFilter) return false;
-      if (sevFilter !== "all" && e.severity !== sevFilter) return false;
-      if (q && !`${e.title} ${e.message} ${e.category} ${e.source}`.toLowerCase().includes(q)) return false;
-      return true;
-    });
+  function getEventFilters() {
+    return {
+      source: document.getElementById("filter-source")?.value || "all",
+      category: document.getElementById("filter-category")?.value || "all",
+      severity: document.getElementById("filter-severity")?.value || "all",
+      windowSec: document.getElementById("filter-window")?.value || "all",
+      search: (document.getElementById("filter-search")?.value || "").trim(),
+    };
+  }
+
+  function hasActiveEventFilters(f) {
+    return (
+      f.source !== "all" ||
+      f.category !== "all" ||
+      f.severity !== "all" ||
+      f.windowSec !== "all" ||
+      f.search.length > 0
+    );
+  }
+
+  function buildEventsApiUrl(limit = 250) {
+    const f = getEventFilters();
+    const params = new URLSearchParams();
+    params.set("limit", String(limit));
+    if (f.source !== "all") params.set("source", f.source);
+    if (f.category !== "all") params.set("category", f.category);
+    if (f.severity !== "all") params.set("severity", f.severity);
+    if (f.windowSec !== "all") params.set("since_sec", f.windowSec);
+    if (f.search) params.set("q", f.search);
+    return `/api/v1/events?${params.toString()}`;
+  }
+
+  function eventTagsFor(e) {
+    const det = e?.details && typeof e.details === "object" ? e.details : {};
+    if (Array.isArray(det.tags) && det.tags.length) {
+      return det.tags.map((t) => String(t).toLowerCase());
+    }
+    const text = `${e?.title || ""} ${e?.message || ""} ${det.action_id || ""}`.toLowerCase();
+    const cat = String(e?.category || "").toLowerCase();
+    const src = String(e?.source || "").toLowerCase();
+    const tags = [];
+    const add = (t) => {
+      if (!tags.includes(t)) tags.push(t);
+    };
+    if (
+      det.gap_escalation ||
+      det.agent_escalation ||
+      det.escalation_requested ||
+      cat === "escalation" ||
+      text.includes("[knowledge gap escalation]") ||
+      text.includes("auto-escalat") ||
+      text.includes("cloud escalation") ||
+      text.includes("escalate gaps") ||
+      text.includes("escalate-gaps") ||
+      text.includes("escalate advice") ||
+      text.includes("escalate-advice") ||
+      text.includes("agent handoff") ||
+      text.includes("handoff packet") ||
+      /\"?escalate_to_cloud\"?\s*[:=]\s*true\b/i.test(text)
+    ) {
+      add("escalation");
+    }
+    if (
+      det.ai_engine === "gemini" ||
+      text.includes("gemini") ||
+      text.includes("cloud fallback (gemini)") ||
+      text.includes("cloud escalation") ||
+      (text.includes("daily cloud cap") && text.includes("reached")) ||
+      text.includes("escalate-gaps-cloud") ||
+      text.includes("escalate gaps -> cloud") ||
+      text.includes("--escalate cloud") ||
+      text.includes("cloud_skill_patch") ||
+      text.includes("escalate-advice")
+    ) {
+      add("gemini");
+    }
+    if (
+      det.ai_engine === "gemma" ||
+      text.includes("gemma") ||
+      text.includes("run-gemma-drills") ||
+      text.includes("rebuild-gemma-models")
+    ) {
+      add("gemma");
+    }
+    if (src === "ollama" || cat === "ollama" || text.includes("ollama")) {
+      add("ollama");
+    }
+    if (cat === "ai_advisor" || cat === "escalation" || text.includes("ai advisor") || text.includes("pending_advice") || text.includes("ai cooldown")) {
+      add("ai_advisor");
+    }
+    if (
+      cat === "knowledge_gap" ||
+      det.knowledge_gap ||
+      det.gap_escalation ||
+      text.includes("knowledge gap") ||
+      text.includes("knowledge_gap") ||
+      text.includes("knowledgebank") ||
+      text.includes("from_gaps") ||
+      text.includes("escalate gaps") ||
+      text.includes("escalate-gaps") ||
+      text.includes("gemma drill") ||
+      text.includes("run-gemma-drills")
+    ) {
+      add("knowledge_gap");
+    }
+    if (cat !== "scan" && (cat === "edr" || det.edr_event || text.includes("kernel edr") || text.includes("edr_") || text.includes("auditd") || text.includes("inotify"))) {
+      add("edr");
+    }
+    if (cat === "anomaly" || det.anomalies || text.includes("[anomaly ")) {
+      add("anomaly");
+    }
+    if (cat === "remediation" || text.includes("remediat") || text.includes("quarantin") || text.includes("rollback") || text.includes("blocked unsafe") || text.includes("autonomously applied config rule")) {
+      add("remediation");
+    }
+    if (src === "website-sentinel" || cat === "website" || text.includes("website-sentinel") || text.includes("website sentinel")) {
+      add("website");
+    }
+    if (text.includes("usbguard") || text.includes("unauthorized peripheral") || text.includes("allowed_usb_ids")) {
+      add("usb");
+    }
+    if (cat !== "scan" && (text.includes("ufw") || text.includes("iptables") || text.includes("listening_port") || text.includes("listening port") || text.includes("network share") || text.includes("firewall"))) {
+      add("network");
+    }
+    if (text.includes("clamav") || text.includes("clamd") || text.includes("freshclam") || text.includes("malware") || text.includes("rootkit")) {
+      add("malware");
+    }
+    if (cat === "vault_ledger" || text.includes("vault") || text.includes("forensic ledger") || text.includes("forensic_ledger") || text.includes("verify-ledger") || text.includes("sha-256 file baseline")) {
+      add("vault_ledger");
+    }
+    if (cat === "alerting" || text.includes("off-box") || text.includes("telegram") || text.includes("webhook") || text.includes("ntfy") || text.includes("syslog") || text.includes("test-alert")) {
+      add("alerting");
+    }
+    if (cat === "scan") {
+      add("scan");
+    }
+    if (cat === "daemon" || cat === "monitoring" || text.includes("game mode") || text.includes("loaded configuration") || text.includes("enforcement mode active")) {
+      add("lifecycle");
+    }
+    if (src === "actions" || cat === "operator") {
+      add("operator");
+    }
+    return tags;
+  }
+
+  function eventMatchesFilters(e, f) {
+    const tags = new Set(eventTagsFor(e));
+    const src = String(e.source || "").toLowerCase();
+    const cat = String(e.category || "").toLowerCase();
+    const sev = String(e.severity || "").toLowerCase();
+
+    if (f.source !== "all") {
+      if (f.source === "agent-escalations") {
+        if (!tags.has("escalation")) return false;
+      } else if (f.source === "gemini") {
+        if (!tags.has("gemini")) return false;
+      } else if (f.source === "gemma") {
+        if (!tags.has("gemma")) return false;
+      } else if (f.source === "ollama") {
+        if (src !== "ollama" && !tags.has("ollama")) return false;
+      } else if (f.source === "ai-advisor") {
+        if (
+          !tags.has("ai_advisor") &&
+          !tags.has("escalation") &&
+          !tags.has("gemini") &&
+          !tags.has("gemma") &&
+          !tags.has("ollama") &&
+          !tags.has("knowledge_gap")
+        ) {
+          return false;
+        }
+      } else if (f.source === "knowledge-gap") {
+        if (!tags.has("knowledge_gap")) return false;
+      } else if (src !== f.source) {
+        return false;
+      }
+    }
+
+    if (f.category !== "all") {
+      if (f.category === "ollama_engine") {
+        if (src !== "ollama" && !tags.has("ollama")) return false;
+      } else if (f.category === "issues") {
+        if (sev !== "warn" && sev !== "alert" && cat !== "error" && cat !== "warning") return false;
+      } else if (!tags.has(f.category) && cat !== f.category) {
+        return false;
+      }
+    }
+
+    if (f.severity !== "all") {
+      if (f.severity === "warn_alert") {
+        if (sev !== "warn" && sev !== "alert") return false;
+      } else if (f.severity === "non_ok") {
+        if (sev === "ok") return false;
+      } else if (sev !== f.severity) {
+        return false;
+      }
+    }
+
+    if (f.windowSec !== "all") {
+      const win = Number(f.windowSec);
+      if (Number.isFinite(win) && win > 0) {
+        const cutoff = Date.now() / 1000 - win;
+        if ((e.ts || 0) < cutoff) return false;
+      }
+    }
+
+    if (f.search) {
+      const q = f.search.toLowerCase();
+      const hay = `${e.title || ""} ${e.message || ""} ${e.category || ""} ${e.source || ""} ${Array.from(tags).join(" ")}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+
+    return true;
+  }
+
+  function renderEventTags(tags) {
+    const tagSet = new Set(tags);
+    const chips = [];
+    for (const [key, label, cls] of TAG_BADGE_SPEC) {
+      if (tagSet.has(key)) {
+        chips.push(`<span class="ev-tag ${cls}">${label}</span>`);
+        if (chips.length >= 3) break;
+      }
+    }
+    return chips.length ? `<span class="ev-tags">${chips.join("")}</span>` : "";
+  }
+
+  function syncFilterIndicators(f, matchCount) {
+    const active = hasActiveEventFilters(f);
+    const countEl = document.getElementById("feed-count");
+    if (countEl) {
+      countEl.className = active ? "pill pill-live" : "pill pill-muted";
+      countEl.textContent = active
+        ? `${matchCount} match${matchCount === 1 ? "" : "es"}`
+        : `${matchCount} event${matchCount === 1 ? "" : "s"}`;
+    }
+    const resetBtn = document.getElementById("filter-reset");
+    if (resetBtn) {
+      resetBtn.classList.toggle("hidden", !active);
+    }
+    const mark = (id, isSet) => {
+      const el = document.getElementById(id);
+      if (el) el.classList.toggle("is-filtered", Boolean(isSet));
+    };
+    mark("filter-source", f.source !== "all");
+    mark("filter-category", f.category !== "all");
+    mark("filter-severity", f.severity !== "all");
+    mark("filter-window", f.windowSec !== "all");
+    mark("filter-search", f.search.length > 0);
+  }
+
+  async function loadFilteredEvents() {
+    const reqSeq = ++state.eventsRequestSeq;
+    try {
+      const data = await apiGet(buildEventsApiUrl(250));
+      if (reqSeq !== state.eventsRequestSeq) return;
+      state.events = data.events || [];
+      renderEvents();
+    } catch (err) {
+      console.error("Filtered events load error:", err);
+    }
+  }
+
+  function renderEvents() {
+    const f = getEventFilters();
+    const filtered = state.events.filter((e) => eventMatchesFilters(e, f));
+    syncFilterIndicators(f, filtered.length);
 
     const container = document.getElementById("event-feed");
     if (!filtered.length) {
-      container.innerHTML = '<div class="empty-state">No matching report entries in current filter.</div>';
+      container.innerHTML = hasActiveEventFilters(f)
+        ? '<div class="empty-state">No matching report entries for the active filter selection. Click &ldquo;Reset Filters&rdquo; or broaden the time window.</div>'
+        : '<div class="empty-state">No report entries captured yet.</div>';
       return;
     }
 
     container.innerHTML = filtered
-      .slice(0, 200)
+      .slice(0, 250)
       .map((e) => {
         const sev = ["ok", "info", "warn", "alert"].includes(e.severity) ? e.severity : "info";
+        const tagHtml = renderEventTags(eventTagsFor(e));
         return `
           <div class="event-row sev-${sev}">
             <span class="ev-time">${fmtTime(e.ts)}</span>
             <span class="ev-sev ${sev}">${sev}</span>
-            <span class="ev-src" title="${e.source}">${e.source}</span>
+            <span class="ev-src" title="${escapeHtml(e.source)}">${escapeHtml(e.source)}</span>
             <div class="ev-body">
-              <span class="ev-title">${escapeHtml(e.title)}</span>
+              ${tagHtml}<span class="ev-title">${escapeHtml(e.title)}</span>
               <span class="ev-msg">${escapeHtml(e.message)}</span>
             </div>
           </div>`;
@@ -1323,7 +1598,7 @@
     try {
       const [current, evs] = await Promise.all([
         apiGet("/api/v1/telemetry/current"),
-        apiGet("/api/v1/events?limit=200"),
+        apiGet(buildEventsApiUrl(250)),
       ]);
       state.lastTelemetryAt = Date.now();
       renderSnapshot(current);
@@ -1359,7 +1634,7 @@
     const results = await Promise.allSettled([
       apiGet("/api/v1/telemetry/current"),
       apiGet(`/api/v1/telemetry/history?window=${state.windowSec}&max_points=320`),
-      apiGet("/api/v1/events?limit=200"),
+      apiGet(buildEventsApiUrl(250)),
       apiGet("/api/v1/actions"),
     ]);
 
@@ -1447,6 +1722,9 @@
       if (state.paused) return;
       try {
         const item = JSON.parse(ev.data);
+        const f = getEventFilters();
+        if (!eventMatchesFilters(item, f)) return;
+        if (item.id != null && state.events.some((existing) => existing.id === item.id)) return;
         state.events.unshift(item);
         if (state.events.length > 400) state.events.pop();
         renderEvents();
@@ -1483,13 +1761,16 @@
   });
 
   document.getElementById("export-btn").addEventListener("click", () => {
+    const activeFilters = getEventFilters();
+    const visibleEvents = state.events.filter((e) => eventMatchesFilters(e, activeFilters));
     const payload = {
       exported_at: new Date().toISOString(),
       window_sec: state.windowSec,
+      active_filters: activeFilters,
       latest: state.latest,
       history_points: state.history.length,
       history: state.history,
-      events: state.events.slice(0, 200),
+      events: visibleEvents.slice(0, 250),
     };
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
     const url = URL.createObjectURL(blob);
@@ -1501,10 +1782,43 @@
     toast("Exported local telemetry JSON report.");
   });
 
-  ["filter-source", "filter-severity", "filter-search"].forEach((id) => {
-    document.getElementById(id).addEventListener("input", renderEvents);
-    document.getElementById(id).addEventListener("change", renderEvents);
+  ["filter-source", "filter-category", "filter-severity", "filter-window"].forEach((id) => {
+    const el = document.getElementById(id);
+    if (el) {
+      el.addEventListener("change", () => {
+        renderEvents();
+        loadFilteredEvents();
+      });
+    }
   });
+
+  const searchInput = document.getElementById("filter-search");
+  if (searchInput) {
+    searchInput.addEventListener("input", () => {
+      renderEvents();
+      if (state.searchDebounceTimer) clearTimeout(state.searchDebounceTimer);
+      state.searchDebounceTimer = setTimeout(() => {
+        loadFilteredEvents();
+      }, 200);
+    });
+    searchInput.addEventListener("change", () => {
+      if (state.searchDebounceTimer) clearTimeout(state.searchDebounceTimer);
+      loadFilteredEvents();
+    });
+  }
+
+  const resetFilterBtn = document.getElementById("filter-reset");
+  if (resetFilterBtn) {
+    resetFilterBtn.addEventListener("click", () => {
+      ["filter-source", "filter-category", "filter-severity", "filter-window"].forEach((id) => {
+        const el = document.getElementById(id);
+        if (el) el.value = "all";
+      });
+      const qEl = document.getElementById("filter-search");
+      if (qEl) qEl.value = "";
+      loadFilteredEvents();
+    });
+  }
 
   const closeModal = () => {
     state.pendingAction = null;

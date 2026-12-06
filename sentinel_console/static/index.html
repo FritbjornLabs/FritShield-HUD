@@ -201,24 +201,74 @@
           <div class="panel-head feed-head">
             <div>
               <h2>Running Activity &amp; Report Stream</h2>
-              <div class="panel-sub">Real-time parsed feed from <code>sentinel-healer</code>, <code>website-sentinel</code>, and operator launches</div>
+              <div class="panel-sub">Real-time parsed feed from <code>sentinel-healer</code>, <code>website-sentinel</code>, <code>ollama</code>, and operator launches</div>
             </div>
-            <div class="feed-controls">
-              <select id="filter-source" aria-label="Filter by source">
-                <option value="all">All Sources</option>
+            <div class="feed-head-meta">
+              <span id="feed-count" class="pill pill-muted">-- events</span>
+              <button id="filter-reset" class="ctrl-btn feed-reset-btn hidden" type="button" title="Clear all active report stream filters">Reset Filters</button>
+            </div>
+          </div>
+          <div class="feed-controls" role="region" aria-label="Activity stream filters">
+            <select id="filter-source" aria-label="Filter by source or AI engine" title="Filter by service source, AI engine, or escalations">
+              <option value="all">All Sources &amp; AI</option>
+              <optgroup label="AI Models &amp; Escalations">
+                <option value="agent-escalations">Agent Escalations</option>
+                <option value="gemini">Gemini (Cloud AI)</option>
+                <option value="gemma">Gemma (Local AI)</option>
+                <option value="ollama">Ollama Engine</option>
+                <option value="ai-advisor">AI Advisor (All)</option>
+                <option value="knowledge-gap">Knowledge Gaps &amp; Drills</option>
+              </optgroup>
+              <optgroup label="Core Services">
                 <option value="sentinel-healer">Sentinel Healer</option>
                 <option value="website-sentinel">Website Sentinel</option>
                 <option value="actions">Operator Actions</option>
-              </select>
-              <select id="filter-severity" aria-label="Filter by severity">
-                <option value="all">All Levels</option>
-                <option value="ok">OK</option>
-                <option value="info">Info</option>
-                <option value="warn">Warn</option>
-                <option value="alert">Alert</option>
-              </select>
-              <input id="filter-search" type="search" placeholder="Search reports..." aria-label="Search reports">
-            </div>
+              </optgroup>
+            </select>
+            <select id="filter-category" aria-label="Filter by subsystem or category" title="Filter by security subsystem or event category">
+              <option value="all">All Categories</option>
+              <optgroup label="AI &amp; Autonomous Triage">
+                <option value="escalation">Agent &amp; Cloud Escalations</option>
+                <option value="ai_advisor">AI Advisor Diagnoses</option>
+                <option value="knowledge_gap">Knowledge Gaps &amp; Drills</option>
+                <option value="ollama_engine">Ollama Inference &amp; Models</option>
+              </optgroup>
+              <optgroup label="Security &amp; Detection">
+                <option value="edr">Kernel EDR (inotify / auditd)</option>
+                <option value="anomaly">Anomalies Detected</option>
+                <option value="remediation">Remediations &amp; Quarantine</option>
+                <option value="website">Website Integrity (SFTP)</option>
+                <option value="usb">USBGuard &amp; Peripherals</option>
+                <option value="network">Network, Ports &amp; Firewall</option>
+                <option value="malware">ClamAV &amp; Malware</option>
+                <option value="vault_ledger">Vault &amp; Forensic Ledger</option>
+              </optgroup>
+              <optgroup label="Operations &amp; Lifecycle">
+                <option value="scan">Host Sweeps &amp; Scans</option>
+                <option value="alerting">Off-Box Alerting</option>
+                <option value="lifecycle">Daemon &amp; Game Mode</option>
+                <option value="operator">Operator Launches</option>
+                <option value="issues">Warnings &amp; Errors Only</option>
+              </optgroup>
+            </select>
+            <select id="filter-severity" aria-label="Filter by severity level" title="Filter by severity or priority level">
+              <option value="all">All Levels</option>
+              <option value="alert">Alert (Critical / Error)</option>
+              <option value="warn_alert">Warn + Alert (Actionable)</option>
+              <option value="warn">Warn (Suspicious / Escalated)</option>
+              <option value="info">Info (Operational)</option>
+              <option value="ok">OK (Nominal / Completed)</option>
+              <option value="non_ok">Hide Routine OK</option>
+            </select>
+            <select id="filter-window" aria-label="Filter by time window" title="Filter events by time range">
+              <option value="all">All Stored</option>
+              <option value="900">Last 15m</option>
+              <option value="3600">Last 1h</option>
+              <option value="21600">Last 6h</option>
+              <option value="86400">Last 24h</option>
+              <option value="172800">Last 48h</option>
+            </select>
+            <input id="filter-search" type="search" placeholder="Search model, code, path, PID..." aria-label="Search reports">
           </div>
           <div id="event-feed" class="event-feed" role="log" aria-live="polite"></div>
         </article>

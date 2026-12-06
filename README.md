@@ -121,7 +121,7 @@ All endpoints are strictly local (`http://127.0.0.1:8787`). Inspect the live mac
 | `GET` | `/api/v1/health` | Server health, loopback bind address, uptime, SSE clients, bridge status |
 | `GET` | `/api/v1/telemetry/current` | Full live host, CPU/per-core, memory, GPU, disk, network, processes, systemd & Ollama snapshot |
 | `GET` | `/api/v1/telemetry/history?window=300` | Downsampled SQLite time-series points (`window` in seconds: `300`, `900`, `3600`, `21600`) |
-| `GET` | `/api/v1/events?limit=150&source=all&severity=all&q=` | Running-style structured reports from `sentinel-healer`, `website-sentinel`, and operator launches |
+| `GET` | `/api/v1/events?limit=150&source=all&category=all&severity=all&since_sec=all&q=` | Running-style structured reports from `sentinel-healer`, `website-sentinel`, `ollama`, and operator launches with technician triage filters (`agent-escalations`, `gemini`, `gemma`, `ollama`, `ai-advisor`, `knowledge-gap`, subsystem categories, `warn_alert`/`non_ok` levels, and time windows) |
 | `GET` | `/api/v1/stream` | Server-Sent Events (SSE) real-time push stream (`event: telemetry`, `event: event`) |
 | `GET` | `/api/v1/knowledge-loop` | Self-Improving AI & Knowledge-Gap Loop state (`required` core user-space metrics + `optional` bridge/config/handoff artifact metrics) |
 | `GET` | `/api/v1/bridge` | Read-only Sentinel Stack deep bridge snapshot & freshness metadata (including root knowledge-gap counts & escalation config) |
