@@ -165,14 +165,14 @@ write_desktop_entry() {
 [Desktop Entry]
 Version=1.0
 Type=Application
-Name=Sentinel Console
-GenericName=Local Telemetry HUD
-Comment=Local-Only Live Telemetry HUD & Terminal Command Deck for Sentinel Stack
+Name=FritShield HUD
+GenericName=Local Security Telemetry HUD
+Comment=Local-Only Live Telemetry HUD & Terminal Command Deck for FritShield AI
 Exec=${EXEC_CMD}
 Icon=${PRIMARY_ICON_PATH}
 Terminal=false
 Categories=System;Monitor;Security;
-Keywords=sentinel;telemetry;hud;monitor;security;dashboard;webapp;
+Keywords=fritshield;sentinel;antivirus;edr;telemetry;hud;monitor;security;dashboard;webapp;
 StartupNotify=true
 StartupWMClass=SentinelConsole
 EOF
@@ -213,7 +213,7 @@ if [ -n "${RESOLVED_CMD}" ]; then
     echo "     Window Engine:   ${RESOLVED_CMD}"
 fi
 echo ""
-echo "Tip: Double-click 'Sentinel Console' on your Desktop or search 'Sentinel Console' in your"
+echo "Tip: Double-click 'FritShield HUD' on your Desktop or search 'FritShield HUD' in your"
 echo "     App Menu. Drag any window edge/corner to resize — your window size is remembered!"
 
 if [ "${LAUNCH_AFTER}" -eq 1 ]; then

@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="theme-color" content="#0e1622">
   <meta name="console-token" content="__CONSOLE_TOKEN__">
-  <title>Sentinel Console — Local Telemetry &amp; Command HUD</title>
+  <title>FritShield HUD — Local Telemetry &amp; Security Command Deck</title>
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" type="image/svg+xml" href="icons/sentinel-console.svg">
   <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
@@ -15,10 +15,10 @@
 <body>
   <header class="topbar">
     <div class="topbar-left">
-      <div class="brand-mark" aria-hidden="true">SC</div>
+      <div class="brand-mark" aria-hidden="true">FS</div>
       <div class="brand-text">
         <div class="brand-row">
-          <h1>Sentinel Console</h1>
+          <h1>FritShield HUD</h1>
           <span class="pill pill-lock" title="Strictly bound to loopback 127.0.0.1 with Host/Origin/Token enforcement">LOCAL-ONLY &bull; 127.0.0.1</span>
           <span id="stream-badge" class="pill pill-live"><span class="dot"></span>CONNECTING</span>
         </div>
@@ -33,8 +33,8 @@
         <button class="seg-btn" data-window="3600">1h</button>
         <button class="seg-btn" data-window="21600">6h</button>
       </div>
-      <button id="monitor-toggle-btn" class="ctrl-btn ctrl-monitor is-active" type="button" title="Pause or resume Sentinel Healer, Website Sentinel &amp; Ollama (Game Mode)">Pause Sentinel</button>
-      <button id="cooldown-btn" class="ctrl-btn ctrl-cooldown" type="button" title="Toggle Sentinel Stack AI Advisor cooldown ON/OFF and set duration">AI Cooldown: --</button>
+      <button id="monitor-toggle-btn" class="ctrl-btn ctrl-monitor is-active" type="button" title="Pause or resume FritShield AI (AutoHeal, WebShield &amp; Ollama) — Game Mode">Pause FritShield</button>
+      <button id="cooldown-btn" class="ctrl-btn ctrl-cooldown" type="button" title="Toggle FritShield AI Advisor cooldown ON/OFF and set duration">AI Cooldown: --</button>
       <button id="pause-btn" class="ctrl-btn" type="button">Pause Feed</button>
       <button id="export-btn" class="ctrl-btn" type="button">Export JSON</button>
       <a class="ctrl-btn ctrl-link" href="/api/v1/openapi.json" target="_blank" rel="noopener">API Schema</a>
