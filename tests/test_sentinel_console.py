@@ -576,7 +576,7 @@ class TestLocalAPIServer(unittest.TestCase):
                 with urllib.request.urlopen(f"{base}/manifest.webmanifest", timeout=3) as resp:
                     self.assertIn("application/manifest+json", resp.headers.get("Content-Type", ""))
                     manifest = json.loads(resp.read().decode("utf-8"))
-                self.assertEqual(manifest["name"], "Sentinel Console")
+                self.assertEqual(manifest["name"], "FritShield HUD")
                 self.assertEqual(manifest["display"], "standalone")
                 self.assertGreaterEqual(len(manifest["icons"]), 2)
 
@@ -633,6 +633,7 @@ class TestWebAppInstaller(unittest.TestCase):
                 self.assertTrue(p.exists(), f"Expected installed file missing: {p}")
 
             entry_text = app_desktop.read_text(encoding="utf-8")
+            self.assertIn("Name=FritShield HUD", entry_text)
             self.assertIn("StartupWMClass=SentinelConsole", entry_text)
             self.assertIn("--app --size 1120x740", entry_text)
             self.assertIn(str(icon_512), entry_text)

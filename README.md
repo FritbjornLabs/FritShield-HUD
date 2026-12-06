@@ -1,6 +1,9 @@
-# Sentinel Console
+# FritShield HUD *(formerly Sentinel Console)*
 
-**Sentinel Console** is a standalone, strictly local-only live telemetry HUD, running report monitor, and interactive terminal command deck built by **Fritbjörn Labs** as an API-driven companion for [Sentinel Stack](https://fritbjornlabs.com/sentinel-stack.html).
+**FritShield HUD** is a standalone, strictly local-only live Linux security telemetry HUD, running report monitor, and interactive terminal command deck built by **Fritbjörn Labs** as an API-driven companion for [FritShield AI](https://fritbjornlabs.com/fritshield.html) (`sentinel-stack`).
+
+> **Product Page:** [https://fritbjornlabs.com/fritshield-hud.html](https://fritbjornlabs.com/fritshield-hud.html)  
+> *Note: CLI commands, `sentinel-console.service`, and repository URLs remain unchanged for 100% seamless backward compatibility.*
 
 It plugs into your local Linux server cleanly from outside **Sentinel Stack**—adding **zero layers of code** to `sentinel-stack`—and runs with **zero external Python pip dependencies** (100% Python 3 standard library + offline-ready HTML5 Canvas UI).
 

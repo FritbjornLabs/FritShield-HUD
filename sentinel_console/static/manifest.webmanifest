@@ -1,7 +1,7 @@
 {
-  "name": "Sentinel Console",
-  "short_name": "Sentinel Console",
-  "description": "Local-Only Live Telemetry HUD & Terminal Command Deck for Sentinel Stack",
+  "name": "FritShield HUD",
+  "short_name": "FritShield HUD",
+  "description": "Local-Only Live Linux Security Telemetry HUD & Terminal Command Deck for FritShield AI",
   "id": "/",
   "start_url": "/",
   "scope": "/",
