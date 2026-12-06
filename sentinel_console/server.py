@@ -268,6 +268,7 @@ class ConsoleRuntime:
                 "cloud_proposal_valid_count": int(opt_art.get("cloud_proposal_valid_count", 0)),
                 "cloud_proposal_rejected_count": int(opt_art.get("cloud_proposal_rejected_count", 0)),
                 "cloud_proposal_ts": opt_art.get("cloud_proposal_ts"),
+                "cloud_proposal_error": str(opt_art.get("cloud_proposal_error") or ""),
                 "recent_gaps": recent_topics[-6:],
             },
         }

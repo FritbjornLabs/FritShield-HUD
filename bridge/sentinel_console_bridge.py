@@ -31,11 +31,12 @@ SYSTEM_ESCALATION_FILE = Path("/var/lib/sentinel-healer/knowledge_gap_escalation
 SYSTEM_CONFIG_FILE = Path("/etc/sentinel-healer/sentinel_config.json")
 
 
-def _count_jsonl(path: Path) -> tuple[int, list[dict[str, str]]]:
+def _count_jsonl(path: Path, *, max_entries: int = 50) -> tuple[int, list[dict[str, str]], list[dict[str, Any]]]:
     if not path.is_file():
-        return 0, []
+        return 0, [], []
     count = 0
     recent: list[dict[str, str]] = []
+    entries: list[dict[str, Any]] = []
     try:
         for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
             line = line.strip()
@@ -45,19 +46,29 @@ def _count_jsonl(path: Path) -> tuple[int, list[dict[str, str]]]:
                 obj = json.loads(line)
                 if isinstance(obj, dict):
                     count += 1
-                    recent.append(
+                    item_short = {
+                        "topic": str(obj.get("topic") or "unknown")[:120],
+                        "anomaly_code": str(obj.get("anomaly_code") or "")[:80],
+                        "source": str(obj.get("source") or "unknown")[:60],
+                        "timestamp_utc": str(obj.get("timestamp_utc") or "")[:40],
+                    }
+                    recent.append(item_short)
+                    entries.append(
                         {
-                            "topic": str(obj.get("topic") or "unknown")[:120],
-                            "anomaly_code": str(obj.get("anomaly_code") or "")[:80],
-                            "source": str(obj.get("source") or "unknown")[:60],
-                            "timestamp_utc": str(obj.get("timestamp_utc") or "")[:40],
+                            **item_short,
+                            "component": str(obj.get("component") or "")[:120],
+                            "model": str(obj.get("model") or "")[:60],
+                            "what_was_unknown": str(obj.get("what_was_unknown") or "")[:300],
+                            "avoided_guess": str(obj.get("avoided_guess") or "")[:240] or None,
+                            "attempted_action": str(obj.get("attempted_action") or "")[:200] or None,
+                            "recommended_skill_update": str(obj.get("recommended_skill_update") or "")[:300] or None,
                         }
                     )
             except Exception:
                 continue
     except OSError:
-        return 0, []
-    return count, recent[-6:]
+        return 0, [], []
+    return count, recent[-6:], entries[-max_entries:]
 
 
 def collect_knowledge_gap_bridge_metrics(
@@ -66,8 +77,8 @@ def collect_knowledge_gap_bridge_metrics(
     escalation_file: Path = SYSTEM_ESCALATION_FILE,
     config_file: Path = SYSTEM_CONFIG_FILE,
 ) -> dict[str, Any]:
-    unresolved_count, recent_gaps = _count_jsonl(gaps_file)
-    resolved_count, _ = _count_jsonl(resolved_file)
+    unresolved_count, recent_gaps, unresolved_entries = _count_jsonl(gaps_file)
+    resolved_count, _, _ = _count_jsonl(resolved_file, max_entries=0)
 
     escalation_active = False
     escalation_ts = None
@@ -107,6 +118,7 @@ def collect_knowledge_gap_bridge_metrics(
         "escalate_threshold": threshold,
         "escalate_target": target,
         "recent_gaps": recent_gaps,
+        "unresolved_entries": unresolved_entries,
     }
 
 
