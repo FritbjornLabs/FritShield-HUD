@@ -19,5 +19,8 @@ systemctl --user daemon-reload 2>/dev/null || true
 
 echo "[OK] Removed Sentinel Console user service and desktop launcher."
 echo "     Note: Local telemetry history in ~/.local/state/sentinel-console and repo files were preserved."
-echo "     If you installed the optional root bridge, remove it with:"
+echo "     If you installed the optional root bridge, remove it cleanly and refresh Sentinel's baseline:"
 echo "       pkexec /usr/bin/systemctl disable --now sentinel-console-bridge.timer"
+echo "       pkexec /usr/bin/rm -f /etc/systemd/system/sentinel-console-bridge.service /etc/systemd/system/sentinel-console-bridge.timer"
+echo "       pkexec /usr/bin/systemctl daemon-reload"
+echo "       pkexec /usr/local/bin/sentinel-healer --config /etc/sentinel-healer/sentinel_config.json --init-baseline"

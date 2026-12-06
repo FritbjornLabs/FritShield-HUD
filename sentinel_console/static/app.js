@@ -521,7 +521,10 @@
       : "Not generated";
     const cloudPropText = opt.cloud_proposal_ready
       ? `${opt.cloud_proposal_valid_count} valid / ${opt.cloud_proposal_rejected_count} rejected`
-      : "None";
+      : opt.cloud_proposal_error
+        ? `Error: ${opt.cloud_proposal_error}`
+        : "None";
+    const cloudPropColor = opt.cloud_proposal_error ? "#f59e0b" : (opt.cloud_proposal_ready ? "#34d399" : "#e6eef9");
 
     const recentGaps = opt.recent_gaps || [];
     const recentHtml = recentGaps.length
@@ -555,7 +558,7 @@
           </div>
           <div class="bridge-stat">
             <div class="bridge-stat-k">Cloud Patch Proposal</div>
-            <div class="bridge-stat-v">${escapeHtml(cloudPropText)}</div>
+            <div class="bridge-stat-v" style="color:${cloudPropColor}" title="${escapeHtml(opt.cloud_proposal_error || cloudPropText)}">${escapeHtml(cloudPropText)}</div>
           </div>
         </div>
         ${recentHtml}

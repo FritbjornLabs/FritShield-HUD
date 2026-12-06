@@ -652,9 +652,20 @@ class TestKnowledgeLoopConsoleIntegration(unittest.TestCase):
 
             bm = collect_knowledge_gap_bridge_metrics(gaps_file=bgaps, resolved_file=bres, escalation_file=besc, config_file=bcfg)
             self.assertEqual(bm["daemon_unresolved_gaps"], 1)
+            self.assertEqual(len(bm["unresolved_entries"]), 1)
+            self.assertEqual(bm["unresolved_entries"][0]["anomaly_code"], "EDR_KERNEL_MODULE_ACTIVITY")
             self.assertTrue(bm["daemon_escalation_active"])
             self.assertEqual(bm["escalate_threshold"], 3)
             self.assertEqual(bm["escalate_target"], "cloud")
+
+            # 3b. Failed cloud proposal surfaces error instead of falsely marking ready
+            (ustate / "cloud_skill_patch_proposal.json").write_text(
+                json.dumps({"ok": False, "error": "GEMINI_API_KEY missing", "valid_patches": [], "rejected_patches": []}),
+                encoding="utf-8",
+            )
+            kl_err = read_knowledge_loop_metrics(sentinel_stack_dir=root / "sentinel-stack", user_state_dir=ustate)
+            self.assertFalse(kl_err["optional_artifacts"]["cloud_proposal_ready"])
+            self.assertIn("GEMINI_API_KEY missing", kl_err["optional_artifacts"]["cloud_proposal_error"])
 
             # 4. Journal parser recognizes [Knowledge Gap] and [Knowledge Gap Escalation]
             ev_gap = parse_sentinel_log_line(

@@ -423,14 +423,18 @@ def read_knowledge_loop_metrics(
     cloud_prop_valid = 0
     cloud_prop_rejected = 0
     cloud_prop_ts = None
+    cloud_prop_error = ""
     if cloud_prop_file.is_file():
         try:
             cp = json.loads(cloud_prop_file.read_text(encoding="utf-8"))
             if isinstance(cp, dict):
-                cloud_prop_ready = True
+                cp_ok = bool(cp.get("ok", True))
+                cloud_prop_ready = cp_ok
                 cloud_prop_valid = len(cp.get("valid_patches") or [])
                 cloud_prop_rejected = len(cp.get("rejected_patches") or [])
                 cloud_prop_ts = round(cloud_prop_file.stat().st_mtime, 1)
+                if not cp_ok:
+                    cloud_prop_error = str(cp.get("error") or "Cloud synthesis failed")[:200]
         except Exception:
             pass
 
@@ -451,6 +455,7 @@ def read_knowledge_loop_metrics(
             "cloud_proposal_valid_count": cloud_prop_valid,
             "cloud_proposal_rejected_count": cloud_prop_rejected,
             "cloud_proposal_ts": cloud_prop_ts,
+            "cloud_proposal_error": cloud_prop_error,
         },
     }
 
