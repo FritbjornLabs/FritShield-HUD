@@ -330,6 +330,131 @@ def _read_ollama_status(ollama_url: str) -> dict[str, Any]:
     return res
 
 
+def _count_jsonl_entries(path: Path) -> tuple[int, list[dict[str, str]]]:
+    if not path.is_file():
+        return 0, []
+    count = 0
+    recent: list[dict[str, str]] = []
+    try:
+        for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                obj = json.loads(line)
+                if isinstance(obj, dict):
+                    count += 1
+                    recent.append(
+                        {
+                            "topic": str(obj.get("topic") or "unknown")[:120],
+                            "anomaly_code": str(obj.get("anomaly_code") or "")[:80],
+                            "source": str(obj.get("source") or "unknown")[:60],
+                            "timestamp_utc": str(obj.get("timestamp_utc") or "")[:40],
+                        }
+                    )
+            except Exception:
+                continue
+    except OSError:
+        return 0, []
+    return count, recent[-6:]
+
+
+def read_knowledge_loop_metrics(
+    sentinel_stack_dir: Path | None = None,
+    user_state_dir: Path | None = None,
+) -> dict[str, Any]:
+    """Reads non-root Knowledgebank metadata, user/drill gap ledgers, drill report, and handoff artifacts."""
+    candidates: list[Path] = []
+    if sentinel_stack_dir is not None:
+        candidates.append(Path(sentinel_stack_dir) / "knowledgebank")
+    candidates.append(Path("/opt/sentinel-healer/knowledgebank"))
+
+    kb_dir: Path | None = None
+    for cand in candidates:
+        if (cand / "manifest.json").is_file():
+            kb_dir = cand
+            break
+
+    kb_version: str | None = None
+    skill_count = 0
+    drill_count = 0
+    if kb_dir is not None:
+        try:
+            manifest = json.loads((kb_dir / "manifest.json").read_text(encoding="utf-8"))
+            kb_version = str(manifest.get("schema_version") or "unknown")
+            skill_count = len(manifest.get("skills") or [])
+            drills_file = kb_dir / "drills" / "linux_triage_drills.json"
+            if drills_file.is_file():
+                d_obj = json.loads(drills_file.read_text(encoding="utf-8"))
+                drill_count = len(d_obj.get("drills") or [])
+        except Exception:
+            pass
+
+    state_root = user_state_dir or (Path.home() / ".local" / "state" / "sentinel-healer")
+    user_gaps_file = state_root / "knowledge_gaps.jsonl"
+    user_resolved_file = state_root / "knowledge_gaps.resolved.jsonl"
+    user_unresolved, recent_user_gaps = _count_jsonl_entries(user_gaps_file)
+    user_resolved, _ = _count_jsonl_entries(user_resolved_file)
+
+    last_drill: dict[str, Any] | None = None
+    drill_report_file = state_root / "latest_drill_report.json"
+    if drill_report_file.is_file():
+        try:
+            rep = json.loads(drill_report_file.read_text(encoding="utf-8"))
+            if isinstance(rep, dict) and "total" in rep:
+                last_drill = {
+                    "model": str(rep.get("model") or "gemma4-fast"),
+                    "mode": str(rep.get("mode") or "packaged"),
+                    "passed": int(rep.get("passed", 0)),
+                    "failed": int(rep.get("failed", 0)),
+                    "total": int(rep.get("total", 0)),
+                    "score_percent": float(rep.get("score_percent", 0.0)),
+                    "ts": round(drill_report_file.stat().st_mtime, 1),
+                }
+        except Exception:
+            pass
+
+    handoff_file = state_root / "knowledge_gap_handoff.json"
+    handoff_ready = handoff_file.is_file()
+    handoff_ts = round(handoff_file.stat().st_mtime, 1) if handoff_ready else None
+
+    cloud_prop_file = state_root / "cloud_skill_patch_proposal.json"
+    cloud_prop_ready = False
+    cloud_prop_valid = 0
+    cloud_prop_rejected = 0
+    cloud_prop_ts = None
+    if cloud_prop_file.is_file():
+        try:
+            cp = json.loads(cloud_prop_file.read_text(encoding="utf-8"))
+            if isinstance(cp, dict):
+                cloud_prop_ready = True
+                cloud_prop_valid = len(cp.get("valid_patches") or [])
+                cloud_prop_rejected = len(cp.get("rejected_patches") or [])
+                cloud_prop_ts = round(cloud_prop_file.stat().st_mtime, 1)
+        except Exception:
+            pass
+
+    return {
+        "kb_available": kb_dir is not None,
+        "kb_path": str(kb_dir) if kb_dir else None,
+        "kb_version": kb_version,
+        "skill_count": skill_count,
+        "drill_count": drill_count,
+        "user_unresolved_gaps": user_unresolved,
+        "user_resolved_gaps": user_resolved,
+        "recent_user_gaps": recent_user_gaps,
+        "last_drill": last_drill,
+        "optional_artifacts": {
+            "agent_handoff_ready": handoff_ready,
+            "agent_handoff_ts": handoff_ts,
+            "cloud_proposal_ready": cloud_prop_ready,
+            "cloud_proposal_valid_count": cloud_prop_valid,
+            "cloud_proposal_rejected_count": cloud_prop_rejected,
+            "cloud_proposal_ts": cloud_prop_ts,
+        },
+    }
+
+
 class HostTelemetryCollector:
     """Stateful collector that computes smooth delta rates (CPU, disk I/O, net RX/TX) and caches slower probes."""
 
@@ -338,10 +463,12 @@ class HostTelemetryCollector:
         services: list[str],
         user_timers: list[str],
         ollama_url: str = "http://127.0.0.1:11434",
+        sentinel_stack_dir: Path | None = None,
     ) -> None:
         self.services = services
         self.user_timers = user_timers
         self.ollama_url = ollama_url
+        self.sentinel_stack_dir = sentinel_stack_dir or (Path.home() / "sentinel-stack")
 
         self._prev_ts: float = time.monotonic()
         self._prev_cpu = _read_proc_stat()
@@ -358,6 +485,9 @@ class HostTelemetryCollector:
             "installed_models": [],
             "running_models": [],
         }
+        self._cached_knowledge_loop: dict[str, Any] = read_knowledge_loop_metrics(
+            sentinel_stack_dir=self.sentinel_stack_dir
+        )
 
         self._host_meta = {
             "hostname": socket.gethostname(),
@@ -427,6 +557,9 @@ class HostTelemetryCollector:
             self._cached_procs = _read_top_processes(limit=8)
             self._cached_services = _read_systemd_services(self.services, self.user_timers)
             self._cached_ollama = _read_ollama_status(self.ollama_url)
+            self._cached_knowledge_loop = read_knowledge_loop_metrics(
+                sentinel_stack_dir=self.sentinel_stack_dir
+            )
             self._last_slow_ts = mono_ts
 
         return {
@@ -460,4 +593,5 @@ class HostTelemetryCollector:
             "processes": self._cached_procs,
             "services": self._cached_services,
             "ollama": self._cached_ollama,
+            "knowledge_loop_raw": self._cached_knowledge_loop,
         }

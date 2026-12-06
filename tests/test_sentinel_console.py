@@ -585,5 +585,106 @@ class TestWebAppInstaller(unittest.TestCase):
                 self.assertFalse(p.exists(), f"Expected file to be removed: {p}")
 
 
+class TestKnowledgeLoopConsoleIntegration(unittest.TestCase):
+    def test_knowledge_loop_metrics_bridge_journal_actions_and_endpoint(self) -> None:
+        from bridge.sentinel_console_bridge import collect_knowledge_gap_bridge_metrics
+        from sentinel_console.actions import default_actions
+        from sentinel_console.collectors import read_knowledge_loop_metrics
+        from sentinel_console.journal_watcher import parse_sentinel_log_line
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # 1. Mock Sentinel Stack Knowledgebank
+            kb = root / "sentinel-stack" / "knowledgebank"
+            (kb / "drills").mkdir(parents=True)
+            (kb / "manifest.json").write_text(
+                json.dumps({"schema_version": "2.1.0", "skills": [{"id": "a"}, {"id": "b"}]}),
+                encoding="utf-8",
+            )
+            (kb / "drills" / "linux_triage_drills.json").write_text(
+                json.dumps({"drills": [{"id": "d1"}, {"id": "d2"}, {"id": "d3"}]}),
+                encoding="utf-8",
+            )
+
+            # 2. Mock user gap ledger, drill report & handoff/cloud proposal artifacts
+            ustate = root / "user-state"
+            ustate.mkdir()
+            (ustate / "knowledge_gaps.jsonl").write_text(
+                json.dumps({"topic": "usb_drift", "anomaly_code": "USBGUARD_DEVICE_BLOCKED", "source": "self_reported_no_hallucination"}) + "\n",
+                encoding="utf-8",
+            )
+            (ustate / "knowledge_gaps.resolved.jsonl").write_text(
+                json.dumps({"topic": "old_gap"}) + "\n" + json.dumps({"topic": "old_gap2"}) + "\n",
+                encoding="utf-8",
+            )
+            (ustate / "latest_drill_report.json").write_text(
+                json.dumps({"model": "gemma4-fast", "mode": "packaged", "passed": 24, "failed": 0, "total": 24, "score_percent": 100.0}),
+                encoding="utf-8",
+            )
+            (ustate / "knowledge_gap_handoff.json").write_text(json.dumps({"unique_gap_count": 1}), encoding="utf-8")
+            (ustate / "cloud_skill_patch_proposal.json").write_text(
+                json.dumps({"valid_patches": [{"skill_id": "usb_and_storage"}], "rejected_patches": []}),
+                encoding="utf-8",
+            )
+
+            kl = read_knowledge_loop_metrics(sentinel_stack_dir=root / "sentinel-stack", user_state_dir=ustate)
+            self.assertTrue(kl["kb_available"])
+            self.assertEqual(kl["kb_version"], "2.1.0")
+            self.assertEqual(kl["skill_count"], 2)
+            self.assertEqual(kl["drill_count"], 3)
+            self.assertEqual(kl["user_unresolved_gaps"], 1)
+            self.assertEqual(kl["user_resolved_gaps"], 2)
+            self.assertEqual(kl["last_drill"]["passed"], 24)
+            self.assertTrue(kl["optional_artifacts"]["agent_handoff_ready"])
+            self.assertTrue(kl["optional_artifacts"]["cloud_proposal_ready"])
+            self.assertEqual(kl["optional_artifacts"]["cloud_proposal_valid_count"], 1)
+
+            # 3. Mock root bridge optional metrics
+            bdir = root / "bridge"
+            bdir.mkdir()
+            bgaps = bdir / "knowledge_gaps.jsonl"
+            bres = bdir / "knowledge_gaps.resolved.jsonl"
+            besc = bdir / "knowledge_gap_escalation.json"
+            bcfg = bdir / "sentinel_config.json"
+            bgaps.write_text(json.dumps({"topic": "kmod", "anomaly_code": "EDR_KERNEL_MODULE_ACTIVITY"}) + "\n", encoding="utf-8")
+            besc.write_text(json.dumps({"unique_gap_count": 3, "gaps_by_skill": {"usb_and_storage": []}, "generated_utc": "2026-12-06T00:00:00Z"}), encoding="utf-8")
+            bcfg.write_text(json.dumps({"ai_advisor": {"knowledge_gap_escalate_threshold": 3, "knowledge_gap_escalate_target": "cloud"}}), encoding="utf-8")
+
+            bm = collect_knowledge_gap_bridge_metrics(gaps_file=bgaps, resolved_file=bres, escalation_file=besc, config_file=bcfg)
+            self.assertEqual(bm["daemon_unresolved_gaps"], 1)
+            self.assertTrue(bm["daemon_escalation_active"])
+            self.assertEqual(bm["escalate_threshold"], 3)
+            self.assertEqual(bm["escalate_target"], "cloud")
+
+            # 4. Journal parser recognizes [Knowledge Gap] and [Knowledge Gap Escalation]
+            ev_gap = parse_sentinel_log_line(
+                "[2026-12-06 03:00:00] [sentinel-agent] [INFO] [Knowledge Gap] Recorded self-reported gap 'zfs' -> /var/lib/sentinel-healer/knowledge_gaps.jsonl",
+                source="sentinel-healer",
+                ts=1700000001.0,
+            )
+            self.assertIsNotNone(ev_gap)
+            self.assertEqual(ev_gap["category"], "knowledge_gap")
+            ev_esc = parse_sentinel_log_line(
+                "[2026-12-06 03:00:05] [sentinel-agent] [WARNING] [Knowledge Gap Escalation] 3 unresolved unique Gemma gap(s) reached threshold (3)",
+                source="sentinel-healer",
+                ts=1700000005.0,
+            )
+            self.assertIsNotNone(ev_esc)
+            self.assertEqual(ev_esc["category"], "knowledge_gap")
+            self.assertEqual(ev_esc["severity"], "warn")
+            self.assertTrue(ev_esc["details"].get("gap_escalation"))
+
+            # 5. All 5 new AI Knowledge-Gap action buttons exist in Command Deck
+            action_ids = {a.id for a in default_actions(root / "sentinel-stack", root / "console", root / "cache.json")}
+            for expected_id in (
+                "inspect-knowledge-gaps",
+                "escalate-gaps-agent",
+                "escalate-gaps-cloud",
+                "run-gemma-drills",
+                "rebuild-gemma-models",
+            ):
+                self.assertIn(expected_id, action_ids)
+
+
 if __name__ == "__main__":
     unittest.main()

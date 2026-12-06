@@ -445,12 +445,162 @@
     renderServices(snap.services || [], snap.ollama || {});
     renderProcesses(snap.processes || []);
     renderBridge(b);
+    if (snap.knowledge_loop) {
+      renderKnowledgeLoop(snap.knowledge_loop);
+    }
     if (snap.ai_cooldown) {
       renderCooldownStatus(snap.ai_cooldown);
     }
     if (snap.monitoring) {
       renderMonitoringStatus(snap.monitoring);
     }
+  }
+
+  let showOptionalKlMetrics = (() => {
+    try {
+      return localStorage.getItem("sc_kl_optional") !== "0";
+    } catch (_) {
+      return true;
+    }
+  })();
+  let lastKnowledgeLoop = null;
+
+  function renderKnowledgeLoop(kl) {
+    if (!kl || typeof kl !== "object") return;
+    lastKnowledgeLoop = kl;
+    const pill = document.getElementById("kl-status-pill");
+    const body = document.getElementById("knowledge-loop-body");
+    const toggleBtn = document.getElementById("kl-optional-toggle");
+    if (!pill || !body) return;
+
+    if (toggleBtn) {
+      toggleBtn.textContent = showOptionalKlMetrics ? "Optional Metrics: ON" : "Optional Metrics: OFF";
+      toggleBtn.setAttribute("aria-expanded", showOptionalKlMetrics ? "true" : "false");
+    }
+
+    const st = kl.status || "NOT_DETECTED";
+    if (st === "ESCALATION_READY") {
+      pill.className = "pill pill-warn";
+      pill.textContent = "ESCALATION READY";
+    } else if (st === "GAPS_QUEUED") {
+      pill.className = "pill pill-warn";
+      pill.textContent = "GAPS QUEUED";
+    } else if (st === "NOMINAL") {
+      pill.className = "pill pill-lock";
+      pill.textContent = "NOMINAL";
+    } else {
+      pill.className = "pill pill-muted";
+      pill.textContent = "NOT DETECTED";
+    }
+
+    const req = kl.required || {};
+    const opt = kl.optional || {};
+    const drill = req.last_drill;
+    const drillText = drill
+      ? `${drill.passed}/${drill.total} (${drill.score_percent.toFixed(1)}%)`
+      : "Not run yet";
+    const drillColor = !drill ? "#8da2be" : drill.failed === 0 ? "#34d399" : "#f59e0b";
+    const profiles = (req.gemma_profiles || []).length ? req.gemma_profiles.join(", ") : "None detected";
+    const kbText = req.kb_available
+      ? `v${escapeHtml(req.kb_version || "?")} (${req.skill_count} skills / ${req.drill_count} drills)`
+      : "Not found";
+
+    const daemonUnresText = opt.bridge_connected
+      ? `${opt.daemon_unresolved_gaps ?? 0} active / ${opt.daemon_resolved_gaps ?? 0} archived`
+      : "Bridge off (capture snapshot)";
+    const threshText = opt.escalate_threshold != null
+      ? `${opt.escalate_threshold} gaps -> ${escapeHtml(opt.escalate_target || "agent")}`
+      : "Default (3 -> agent)";
+    const daemonEscText = opt.daemon_escalation_active
+      ? `TRIGGERED (${(opt.daemon_escalation_skills || []).join(", ") || "ready"})`
+      : opt.last_gap_escalation_ts
+        ? `Triggered ${fmtTime(opt.last_gap_escalation_ts)}`
+        : "Idle";
+    const handoffText = opt.agent_handoff_ready
+      ? `Ready (${fmtTime(opt.agent_handoff_ts)})`
+      : "Not generated";
+    const cloudPropText = opt.cloud_proposal_ready
+      ? `${opt.cloud_proposal_valid_count} valid / ${opt.cloud_proposal_rejected_count} rejected`
+      : "None";
+
+    const recentGaps = opt.recent_gaps || [];
+    const recentHtml = recentGaps.length
+      ? `<div class="kl-recent"><strong>Recent Recorded Gaps (${recentGaps.length}):</strong> ${recentGaps
+          .map((g) => `<span class="kl-gap-chip" title="${escapeHtml(g.source)}">${escapeHtml(g.anomaly_code || g.topic)}</span>`)
+          .join(" ")}</div>`
+      : "";
+
+    const optionalHtml = showOptionalKlMetrics
+      ? `
+        <div class="kl-section-label">
+          <span>Optional Metrics</span>
+          <span class="kl-tag kl-tag-opt">BRIDGE, CONFIG &amp; HANDOFF ARTIFACTS</span>
+        </div>
+        <div class="kl-grid">
+          <div class="bridge-stat">
+            <div class="bridge-stat-k">Daemon Gap Ledger (Root)</div>
+            <div class="bridge-stat-v" style="color:${opt.bridge_connected ? "#e6eef9" : "#8da2be"}">${daemonUnresText}</div>
+          </div>
+          <div class="bridge-stat">
+            <div class="bridge-stat-k">Auto-Escalate Policy</div>
+            <div class="bridge-stat-v">${threshText}</div>
+          </div>
+          <div class="bridge-stat">
+            <div class="bridge-stat-k">Daemon Escalation Packet</div>
+            <div class="bridge-stat-v" style="color:${opt.daemon_escalation_active ? "#f59e0b" : "#34d399"}">${escapeHtml(daemonEscText)}</div>
+          </div>
+          <div class="bridge-stat">
+            <div class="bridge-stat-k">Agent Handoff Packet</div>
+            <div class="bridge-stat-v">${escapeHtml(handoffText)}</div>
+          </div>
+          <div class="bridge-stat">
+            <div class="bridge-stat-k">Cloud Patch Proposal</div>
+            <div class="bridge-stat-v">${escapeHtml(cloudPropText)}</div>
+          </div>
+        </div>
+        ${recentHtml}
+      `
+      : "";
+
+    body.innerHTML = `
+      <div class="kl-section-label">
+        <span>Required Metrics</span>
+        <span class="kl-tag kl-tag-req">CORE &bull; USER-SPACE</span>
+      </div>
+      <div class="kl-grid">
+        <div class="bridge-stat">
+          <div class="bridge-stat-k">Knowledgebank</div>
+          <div class="bridge-stat-v">${kbText}</div>
+        </div>
+        <div class="bridge-stat">
+          <div class="bridge-stat-k">User / Drill Gaps</div>
+          <div class="bridge-stat-v" style="color:${(req.user_unresolved_gaps || 0) > 0 ? "#f59e0b" : "#34d399"}">${req.user_unresolved_gaps ?? 0} active &bull; ${req.user_resolved_gaps ?? 0} archived</div>
+        </div>
+        <div class="bridge-stat">
+          <div class="bridge-stat-k">Latest Drill Score</div>
+          <div class="bridge-stat-v" style="color:${drillColor}">${escapeHtml(drillText)}</div>
+        </div>
+        <div class="bridge-stat">
+          <div class="bridge-stat-k">Session Gaps Logged</div>
+          <div class="bridge-stat-v">${req.session_gaps_logged ?? 0} events</div>
+        </div>
+        <div class="bridge-stat">
+          <div class="bridge-stat-k">Packaged Gemma Profiles</div>
+          <div class="bridge-stat-v">${escapeHtml(profiles)}</div>
+        </div>
+      </div>
+      ${optionalHtml}
+      <div class="bridge-btn-row" style="margin-top:0.55rem">
+        <button class="ctrl-btn" data-kl-action="inspect-knowledge-gaps" type="button">Inspect Gaps</button>
+        <button class="ctrl-btn btn-primary" data-kl-action="escalate-gaps-agent" type="button">Escalate &rarr; Agent</button>
+        <button class="ctrl-btn" data-kl-action="escalate-gaps-cloud" type="button">Escalate &rarr; Cloud</button>
+        <button class="ctrl-btn" data-kl-action="run-gemma-drills" type="button">Run 24 Drills</button>
+        <button class="ctrl-btn" data-kl-action="rebuild-gemma-models" type="button">Rebuild Gemma</button>
+      </div>
+    `;
+    body.querySelectorAll("[data-kl-action]").forEach((btn) => {
+      btn.addEventListener("click", () => triggerActionById(btn.getAttribute("data-kl-action")));
+    });
   }
 
   function renderServices(services, ollama) {
@@ -1235,6 +1385,20 @@
       renderAllCharts();
     } else {
       anyFailed = true;
+    }
+
+    const klToggle = document.getElementById("kl-optional-toggle");
+    if (klToggle && !klToggle.dataset.wired) {
+      klToggle.dataset.wired = "1";
+      klToggle.addEventListener("click", () => {
+        showOptionalKlMetrics = !showOptionalKlMetrics;
+        try {
+          localStorage.setItem("sc_kl_optional", showOptionalKlMetrics ? "1" : "0");
+        } catch (_) {}
+        if (lastKnowledgeLoop) {
+          renderKnowledgeLoop(lastKnowledgeLoop);
+        }
+      });
     }
 
     if (anyFailed && results.every((r) => r.status === "rejected")) {

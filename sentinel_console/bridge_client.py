@@ -61,6 +61,7 @@ class BridgeClient:
                 "status": None,
                 "advice": [],
                 "ledger": None,
+                "knowledge_gaps": None,
             }
 
         collected_at = float(chosen.get("collected_at", 0))
@@ -77,4 +78,5 @@ class BridgeClient:
             "status": chosen.get("status"),
             "advice": chosen.get("advice", []),
             "ledger": chosen.get("ledger"),
+            "knowledge_gaps": chosen.get("knowledge_gaps"),
         }

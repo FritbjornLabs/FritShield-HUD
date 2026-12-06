@@ -104,6 +104,16 @@ def parse_sentinel_log_line(
                 severity = "warn" if level != "ERROR" else "alert"
                 title = "Automated Remediation"
             category = "remediation"
+        elif "[knowledge gap escalation]" in low:
+            severity = "warn"
+            category = "knowledge_gap"
+            title = "Knowledge-Gap Escalation Triggered"
+            details["gap_escalation"] = True
+        elif "[knowledge gap]" in low:
+            severity = "info"
+            category = "knowledge_gap"
+            title = "Knowledge Gap Recorded"
+            details["knowledge_gap"] = True
         elif any(k in low for k in ("ai advisor", "ollama", "gemini", "pending_advice", "escalat")):
             severity = "info" if level == "INFO" else "warn"
             category = "ai_advisor"
@@ -174,6 +184,10 @@ class JournalWatcher:
             "ai_cooldown_enabled": None,
             "ai_cooldown_seconds": None,
             "ai_cooldown_ts": None,
+            "session_knowledge_gaps": 0,
+            "last_gap_ts": None,
+            "last_gap_escalation_ts": None,
+            "last_gap_escalation_message": "",
         }
 
     def start(self) -> None:
@@ -271,6 +285,15 @@ class JournalWatcher:
         ts = parsed["ts"]
         with self._summary_lock:
             if src == "sentinel-healer":
+                if cat == "knowledge_gap":
+                    if parsed.get("details", {}).get("gap_escalation"):
+                        if self._summary["last_gap_escalation_ts"] is None or ts >= self._summary["last_gap_escalation_ts"]:
+                            self._summary["last_gap_escalation_ts"] = ts
+                            self._summary["last_gap_escalation_message"] = parsed["message"]
+                    else:
+                        if self._summary["last_gap_ts"] is None or ts >= self._summary["last_gap_ts"]:
+                            self._summary["last_gap_ts"] = ts
+                        self._summary["session_knowledge_gaps"] += 1
                 if cat == "ai_advisor" and "ai_cooldown_enabled" in parsed.get("details", {}):
                     if self._summary["ai_cooldown_ts"] is None or ts >= self._summary["ai_cooldown_ts"]:
                         self._summary["ai_cooldown_ts"] = ts

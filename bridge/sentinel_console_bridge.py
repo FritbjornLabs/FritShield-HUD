@@ -25,6 +25,89 @@ from typing import Any
 
 DEFAULT_OUTPUT = Path("/run/sentinel-console-bridge/snapshot.json")
 SENTINEL_BIN = Path("/usr/local/bin/sentinel-healer")
+SYSTEM_GAPS_FILE = Path("/var/lib/sentinel-healer/knowledge_gaps.jsonl")
+SYSTEM_RESOLVED_GAPS_FILE = Path("/var/lib/sentinel-healer/knowledge_gaps.resolved.jsonl")
+SYSTEM_ESCALATION_FILE = Path("/var/lib/sentinel-healer/knowledge_gap_escalation.json")
+SYSTEM_CONFIG_FILE = Path("/etc/sentinel-healer/sentinel_config.json")
+
+
+def _count_jsonl(path: Path) -> tuple[int, list[dict[str, str]]]:
+    if not path.is_file():
+        return 0, []
+    count = 0
+    recent: list[dict[str, str]] = []
+    try:
+        for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                obj = json.loads(line)
+                if isinstance(obj, dict):
+                    count += 1
+                    recent.append(
+                        {
+                            "topic": str(obj.get("topic") or "unknown")[:120],
+                            "anomaly_code": str(obj.get("anomaly_code") or "")[:80],
+                            "source": str(obj.get("source") or "unknown")[:60],
+                            "timestamp_utc": str(obj.get("timestamp_utc") or "")[:40],
+                        }
+                    )
+            except Exception:
+                continue
+    except OSError:
+        return 0, []
+    return count, recent[-6:]
+
+
+def collect_knowledge_gap_bridge_metrics(
+    gaps_file: Path = SYSTEM_GAPS_FILE,
+    resolved_file: Path = SYSTEM_RESOLVED_GAPS_FILE,
+    escalation_file: Path = SYSTEM_ESCALATION_FILE,
+    config_file: Path = SYSTEM_CONFIG_FILE,
+) -> dict[str, Any]:
+    unresolved_count, recent_gaps = _count_jsonl(gaps_file)
+    resolved_count, _ = _count_jsonl(resolved_file)
+
+    escalation_active = False
+    escalation_ts = None
+    escalation_skills: list[str] = []
+    if escalation_file.is_file():
+        try:
+            esc = json.loads(escalation_file.read_text(encoding="utf-8"))
+            if isinstance(esc, dict):
+                escalation_active = int(esc.get("unique_gap_count", 0)) > 0
+                escalation_ts = esc.get("generated_utc")
+                by_skill = esc.get("gaps_by_skill") or {}
+                if isinstance(by_skill, dict):
+                    escalation_skills = sorted(str(k) for k in by_skill.keys())[:8]
+        except Exception:
+            pass
+
+    threshold = None
+    target = None
+    if config_file.is_file():
+        try:
+            cfg = json.loads(config_file.read_text(encoding="utf-8"))
+            ai_cfg = cfg.get("ai_advisor") if isinstance(cfg, dict) else None
+            if isinstance(ai_cfg, dict):
+                if "knowledge_gap_escalate_threshold" in ai_cfg:
+                    threshold = int(ai_cfg["knowledge_gap_escalate_threshold"])
+                if "knowledge_gap_escalate_target" in ai_cfg:
+                    target = str(ai_cfg["knowledge_gap_escalate_target"])
+        except Exception:
+            pass
+
+    return {
+        "daemon_unresolved_gaps": unresolved_count,
+        "daemon_resolved_gaps": resolved_count,
+        "daemon_escalation_active": escalation_active,
+        "daemon_escalation_ts": escalation_ts,
+        "daemon_escalation_skills": escalation_skills,
+        "escalate_threshold": threshold,
+        "escalate_target": target,
+        "recent_gaps": recent_gaps,
+    }
 
 
 def run_json_cmd(args: list[str], timeout: int = 15) -> Any | None:
@@ -82,10 +165,11 @@ def collect_snapshot(sentinel_bin: Path = SENTINEL_BIN) -> dict[str, Any]:
 
     return {
         "collected_at": now,
-        "bridge_version": "1.0.0",
+        "bridge_version": "1.1.0",
         "status": status_data if isinstance(status_data, dict) else None,
         "advice": sanitize_advice(advice_raw),
         "ledger": ledger_data if isinstance(ledger_data, dict) else None,
+        "knowledge_gaps": collect_knowledge_gap_bridge_metrics(),
     }
 
 

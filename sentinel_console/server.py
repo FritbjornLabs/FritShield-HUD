@@ -81,6 +81,7 @@ class ConsoleRuntime:
             services=config.services,
             user_timers=config.user_timers,
             ollama_url=config.ollama_url,
+            sentinel_stack_dir=config.sentinel_stack_dir,
         )
         self.bridge = BridgeClient(
             bridge_snapshot_path=config.bridge_snapshot_path,
@@ -167,6 +168,12 @@ class ConsoleRuntime:
             "bridge": bridge_data,
             "ai_cooldown": self.get_ai_cooldown_state(bridge_data=bridge_data, journal_summary=journal_summary),
             "monitoring": self.get_monitoring_state(services=sample.get("services")),
+            "knowledge_loop": self.get_knowledge_loop_state(
+                raw_local=sample.get("knowledge_loop_raw"),
+                ollama=sample.get("ollama"),
+                bridge_data=bridge_data,
+                journal_summary=journal_summary,
+            ),
             "event_counts_1h": self.store.event_counts_since(time.time() - 3600),
         }
         with self._latest_lock:
@@ -189,6 +196,81 @@ class ConsoleRuntime:
     def current_snapshot(self) -> dict[str, Any]:
         with self._latest_lock:
             return dict(self._latest_snapshot)
+
+    def get_knowledge_loop_state(
+        self,
+        raw_local: dict[str, Any] | None = None,
+        ollama: dict[str, Any] | None = None,
+        bridge_data: dict[str, Any] | None = None,
+        journal_summary: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        snap = self.current_snapshot() if (raw_local is None or ollama is None) else {}
+        local = raw_local if isinstance(raw_local, dict) else (snap.get("knowledge_loop_raw") or {})
+        ol = ollama if isinstance(ollama, dict) else (snap.get("ollama") or {})
+        b = bridge_data if isinstance(bridge_data, dict) else self.bridge.read()
+        js = journal_summary if isinstance(journal_summary, dict) else self.watcher.get_summary()
+
+        installed_names = [str(m.get("name", "")) for m in (ol.get("installed_models") or [])]
+        gemma_profiles = [n for n in installed_names if n.startswith(("gemma4-fast", "gemma4-smart"))]
+
+        b_gaps = b.get("knowledge_gaps") if isinstance(b.get("knowledge_gaps"), dict) else None
+        opt_art = local.get("optional_artifacts") if isinstance(local.get("optional_artifacts"), dict) else {}
+
+        user_unres = int(local.get("user_unresolved_gaps", 0))
+        daemon_unres = int(b_gaps.get("daemon_unresolved_gaps", 0)) if b_gaps is not None else None
+        daemon_esc = bool(b_gaps.get("daemon_escalation_active", False)) if b_gaps is not None else False
+        journal_esc = bool(js.get("last_gap_escalation_ts"))
+        escalation_ready = daemon_esc or journal_esc
+
+        if escalation_ready:
+            status = "ESCALATION_READY"
+        elif user_unres > 0 or (daemon_unres is not None and daemon_unres > 0):
+            status = "GAPS_QUEUED"
+        elif local.get("kb_available"):
+            status = "NOMINAL"
+        else:
+            status = "NOT_DETECTED"
+
+        recent_topics: list[dict[str, str]] = []
+        if b_gaps and isinstance(b_gaps.get("recent_gaps"), list):
+            recent_topics.extend(b_gaps["recent_gaps"])
+        if isinstance(local.get("recent_user_gaps"), list):
+            recent_topics.extend(local["recent_user_gaps"])
+
+        return {
+            "status": status,
+            "required": {
+                "kb_available": bool(local.get("kb_available", False)),
+                "kb_version": local.get("kb_version"),
+                "skill_count": int(local.get("skill_count", 0)),
+                "drill_count": int(local.get("drill_count", 0)),
+                "user_unresolved_gaps": user_unres,
+                "user_resolved_gaps": int(local.get("user_resolved_gaps", 0)),
+                "session_gaps_logged": int(js.get("session_knowledge_gaps", 0)),
+                "gemma_profiles": gemma_profiles,
+                "last_drill": local.get("last_drill"),
+                "escalation_triggered": escalation_ready,
+            },
+            "optional": {
+                "bridge_connected": bool(b.get("connected", False) and b_gaps is not None),
+                "daemon_unresolved_gaps": daemon_unres,
+                "daemon_resolved_gaps": int(b_gaps.get("daemon_resolved_gaps", 0)) if b_gaps is not None else None,
+                "daemon_escalation_active": daemon_esc if b_gaps is not None else None,
+                "daemon_escalation_ts": b_gaps.get("daemon_escalation_ts") if b_gaps is not None else None,
+                "daemon_escalation_skills": b_gaps.get("daemon_escalation_skills", []) if b_gaps is not None else [],
+                "escalate_threshold": b_gaps.get("escalate_threshold") if b_gaps is not None else None,
+                "escalate_target": b_gaps.get("escalate_target") if b_gaps is not None else None,
+                "last_gap_escalation_ts": js.get("last_gap_escalation_ts"),
+                "last_gap_escalation_message": js.get("last_gap_escalation_message") or "",
+                "agent_handoff_ready": bool(opt_art.get("agent_handoff_ready", False)),
+                "agent_handoff_ts": opt_art.get("agent_handoff_ts"),
+                "cloud_proposal_ready": bool(opt_art.get("cloud_proposal_ready", False)),
+                "cloud_proposal_valid_count": int(opt_art.get("cloud_proposal_valid_count", 0)),
+                "cloud_proposal_rejected_count": int(opt_art.get("cloud_proposal_rejected_count", 0)),
+                "cloud_proposal_ts": opt_art.get("cloud_proposal_ts"),
+                "recent_gaps": recent_topics[-6:],
+            },
+        }
 
     def get_ai_cooldown_state(
         self,
@@ -733,6 +815,11 @@ def build_openapi_spec(host: str, port: int) -> dict[str, Any]:
             },
             "/api/v1/stream": {"get": {"summary": "Server-Sent Events (SSE) real-time telemetry and event stream"}},
             "/api/v1/bridge": {"get": {"summary": "Optional read-only Sentinel Stack deep bridge snapshot"}},
+            "/api/v1/knowledge-loop": {
+                "get": {
+                    "summary": "Required and optional Self-Improving AI & Knowledge-Gap escalation metrics (Knowledgebank, drills, ledgers, escalation readiness)"
+                }
+            },
             "/api/v1/ai-advisor/cooldown": {
                 "get": {"summary": "Current detected AI Advisor cooldown state (enabled & duration)"},
                 "post": {
@@ -947,6 +1034,10 @@ def make_handler(runtime: ConsoleRuntime) -> type[BaseHTTPRequestHandler]:
 
             if path == "/api/v1/bridge":
                 self._send_json(HTTPStatus.OK, runtime.bridge.read())
+                return
+
+            if path == "/api/v1/knowledge-loop":
+                self._send_json(HTTPStatus.OK, runtime.get_knowledge_loop_state())
                 return
 
             if path == "/api/v1/ai-advisor/cooldown":
