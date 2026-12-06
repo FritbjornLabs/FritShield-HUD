@@ -43,6 +43,7 @@ For the complete **Master Legal Notice, Apache-2.0 License, Public Source & Priv
 │     Sentinel Activity Pulse)        │  - /api/v1/telemetry/history        │
 │  - Running-Style Report Feed        │  - /api/v1/events                   │
 │  - Daemon, Ollama & Process Panels  │  - /api/v1/stream (Live SSE)        │
+│  - Knowledge-Gap Loop Panel (Req/Opt)│  - /api/v1/knowledge-loop          │
 │  - Terminal Command Deck Buttons    │  - /api/v1/actions + /:id/launch    │
 │  - Deep Bridge Status Card          │  - /api/v1/bridge & /openapi.json   │
 ├─────────────────────────────────────┴─────────────────────────────────────┤
@@ -122,7 +123,8 @@ All endpoints are strictly local (`http://127.0.0.1:8787`). Inspect the live mac
 | `GET` | `/api/v1/telemetry/history?window=300` | Downsampled SQLite time-series points (`window` in seconds: `300`, `900`, `3600`, `21600`) |
 | `GET` | `/api/v1/events?limit=150&source=all&severity=all&q=` | Running-style structured reports from `sentinel-healer`, `website-sentinel`, and operator launches |
 | `GET` | `/api/v1/stream` | Server-Sent Events (SSE) real-time push stream (`event: telemetry`, `event: event`) |
-| `GET` | `/api/v1/bridge` | Read-only Sentinel Stack deep bridge snapshot & freshness metadata |
+| `GET` | `/api/v1/knowledge-loop` | Self-Improving AI & Knowledge-Gap Loop state (`required` core user-space metrics + `optional` bridge/config/handoff artifact metrics) |
+| `GET` | `/api/v1/bridge` | Read-only Sentinel Stack deep bridge snapshot & freshness metadata (including root knowledge-gap counts & escalation config) |
 | `GET` | `/api/v1/ai-advisor/cooldown` | Current detected AI Advisor cooldown state (`enabled`, `seconds`, `source`) |
 | `POST` | `/api/v1/ai-advisor/cooldown` | Toggle AI Advisor cooldown ON/OFF and set duration via `pkexec` (requires `X-Console-Token` header) |
 | `GET` | `/api/v1/monitoring/state` | Current Sentinel monitoring & local Ollama pause/resume state (`paused`, `status`, per-unit states) |

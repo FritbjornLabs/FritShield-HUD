@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta http-equiv="X-Content-Type-Options" content="nosniff">
     <meta http-equiv="Referrer-Policy" content="strict-origin-when-cross-origin">
-    <meta name="description" content="Sentinel Console by Fritbjörn Labs — Standalone, strictly local-only live telemetry HUD, timeline graphs, running activity feed, and interactive terminal command deck for Sentinel Stack.">
+    <meta name="description" content="Sentinel Console by Fritbjörn Labs — Standalone, strictly local-only live telemetry HUD, Self-Improving AI &amp; Knowledge-Gap Loop monitor, timeline graphs, running activity feed, and interactive terminal command deck for Sentinel Stack.">
     <title>Sentinel Console &mdash; Fritbjörn Labs</title>
     <link rel="stylesheet" href="styles.css?v=6">
 </head>
@@ -47,7 +47,7 @@
             </div>
             <h1 class="gradient-cyan">Sentinel Console</h1>
             <p class="hero-lead">
-                A standalone, strictly local-only live telemetry HUD, timeline graph monitor, running activity report stream, and interactive terminal command deck built by <strong>Fritbjörn Labs</strong>. Designed as a separate, decoupled API companion for <a href="sentinel-stack.html">Sentinel Stack</a> &mdash; plugging into your local Linux host with <strong>zero code changes</strong> to Sentinel Stack and zero remote exposure.
+                A standalone, strictly local-only live telemetry HUD, <strong>Self-Improving AI &amp; Knowledge-Gap Loop monitor</strong>, timeline graph dashboard, running activity report stream, and interactive terminal command deck built by <strong>Fritbjörn Labs</strong>. Designed as a separate, decoupled API companion for <a href="sentinel-stack.html">Sentinel Stack</a> &mdash; plugging into your local Linux host with <strong>zero code changes</strong> to Sentinel Stack and zero remote exposure.
             </p>
             <div class="btn-group">
                 <a href="#preview" class="btn btn-cyan">Live HUD Preview &darr;</a>
@@ -114,9 +114,10 @@
                             Tails <code>sentinel-healer.service</code> and <code>website-sentinel.service</code> journals in real time, classifying sweeps, Kernel EDR wakeups, remediations, and operator launches:
                         </p>
                         <ul class="check-list emerald">
-                            <li>Instant filter by source, severity (<code>OK</code> / <code>INFO</code> / <code>WARN</code> / <code>ALERT</code>), and keyword</li>
+                            <li>Instant filter by source, severity (<code>OK</code> / <code>INFO</code> / <code>WARN</code> / <code>ALERT</code>), and keyword &mdash; including live <code>[Knowledge Gap]</code> and <code>[Knowledge Gap Escalation]</code> events</li>
+                            <li><strong>Self-Improving AI &amp; Knowledge-Gap Loop Panel</strong>: inspects both <strong>Required (Core User-Space)</strong> metrics (Knowledgebank version, skill/drill counts, Gemma profiles, user gap ledger &amp; drill score) and toggleable <strong>Optional (Bridge, Config &amp; Handoff)</strong> metrics (root daemon gap counts, auto-escalation threshold/target, agent handoff &amp; cloud proposal artifacts)</li>
                             <li>Live systemd unit health, Ollama loaded models &amp; top host processes</li>
-                            <li>Optional read-only local bridge (<code>sentinel-console-bridge</code>) for continuous vault, SHA-256 ledger &amp; pending AI advice metrics</li>
+                            <li>Optional read-only local bridge (<code>sentinel-console-bridge</code>) for continuous vault, SHA-256 ledger, root knowledge-gap ledger &amp; pending AI advice metrics</li>
                             <li>1-click JSON telemetry &amp; event report export</li>
                         </ul>
                     </div>
@@ -131,7 +132,8 @@
                         </p>
                         <ul class="check-list gold">
                             <li>Pre-wired Sentinel Stack actions (<code>status</code>, <code>advice</code>, <code>verify-ledger</code>, <code>sync-status</code>, <code>scan</code>, <code>website-scan</code>, <code>brain</code>, <code>ollama</code>)</li>
-                            <li><strong>AI Advisor Cooldown Control</strong>: Live top-bar &amp; Command Deck button to toggle per-anomaly cooldown ON/OFF and set custom duration/presets via <code>pkexec</code></li>
+                            <li><strong>Knowledge-Gap &amp; Gemma Trainer Buttons</strong>: 1-click actions to <strong>Inspect Knowledge Gaps</strong>, <strong>Escalate Gaps &rarr; Agent</strong>, <strong>Escalate Gaps &rarr; Cloud</strong>, <strong>Run 24 Gemma Drills</strong>, and <strong>Rebuild Gemma Profiles</strong></li>
+                            <li><strong>AI Advisor Cooldown &amp; Game Mode Controls</strong>: Live top-bar buttons to toggle per-anomaly cooldown ON/OFF or pause/resume monitoring &amp; Ollama via <code>pkexec</code></li>
                             <li>Confirmation modal showing the exact command before sensitive launches</li>
                             <li>Preserves desktop <code>pkexec</code> prompts, interactive approvals &amp; scrollback after exit</li>
                             <li>Add your own buttons cleanly in <code>~/.config/sentinel-console/actions.json</code></li>
@@ -222,13 +224,23 @@
                         </tr>
                         <tr>
                             <td><code>GET</code></td>
+                            <td><code>/api/v1/knowledge-loop</code></td>
+                            <td>Self-Improving AI &amp; Knowledge-Gap Loop state split into <strong>required</strong> (Knowledgebank version, skills/drills, Gemma profiles, user gap counts, drill score, live session gaps) and <strong>optional</strong> (root bridge gaps, auto-escalation threshold/target, agent handoff &amp; cloud proposal artifacts) metrics</td>
+                        </tr>
+                        <tr>
+                            <td><code>GET</code></td>
                             <td><code>/api/v1/bridge</code></td>
-                            <td>Sanitized Sentinel Stack deep snapshot (vault count, forensic ledger integrity, pending advice, AI quota)</td>
+                            <td>Sanitized Sentinel Stack deep snapshot (vault count, forensic ledger integrity, pending advice, root knowledge-gap ledger &amp; AI quota)</td>
                         </tr>
                         <tr>
                             <td><code>GET / POST</code></td>
                             <td><code>/api/v1/ai-advisor/cooldown</code></td>
                             <td>Read detected AI Advisor cooldown state or toggle ON/OFF &amp; set custom duration via <code>pkexec</code> (requires <code>X-Console-Token</code>)</td>
+                        </tr>
+                        <tr>
+                            <td><code>GET / POST</code></td>
+                            <td><code>/api/v1/monitoring/state</code><br><code>/api/v1/monitoring/pause|resume</code></td>
+                            <td>Inspect or toggle Sentinel monitoring &amp; local Ollama pause/resume state (Game Mode) via <code>pkexec</code> + user systemd (requires <code>X-Console-Token</code>)</td>
                         </tr>
                         <tr>
                             <td><code>GET</code></td>
