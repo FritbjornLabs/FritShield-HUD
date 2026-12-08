@@ -918,5 +918,152 @@ class TestExpandedActivityStreamFilters(unittest.TestCase):
                 store.close()
 
 
+class TestGenerativeUIHUD(unittest.TestCase):
+    def test_presets_normalizer_and_digest(self) -> None:
+        from sentinel_console.genui_engine import (
+            WIDGET_TYPES,
+            build_telemetry_digest,
+            normalize_blueprint,
+            preset_blueprints,
+        )
+
+        presets = preset_blueprints()
+        self.assertGreaterEqual(len(presets), 6)
+        for p in presets:
+            bp = normalize_blueprint(p["blueprint"], valid_action_ids={"sentinel-status", "verify-ledger"})
+            self.assertTrue(bp["title"])
+            self.assertGreaterEqual(len(bp["widgets"]), 3)
+            for w in bp["widgets"]:
+                self.assertIn(w["type"], WIDGET_TYPES)
+                self.assertIn(w["span"], (3, 4, 6, 8, 12))
+
+        coerced = normalize_blueprint(
+            {
+                "title": "Coerce Test",
+                "accent": "invalid",
+                "rationale": "6,4",
+                "widgets": [
+                    {"id": "w1", "type": "gauge", "title": "Gauges", "span": 6, "config": {"gauges": ["gpu", "vram"]}},
+                    {"id": "w1", "type": "ollama", "title": "Ollama", "span": 4, "config": {}},
+                ],
+            },
+            valid_action_ids={"sentinel-status"},
+        )
+        self.assertEqual(coerced["accent"], "cyan")
+        self.assertEqual(coerced["widgets"][0]["type"], "gauge_cluster")
+        self.assertEqual(coerced["widgets"][1]["id"], "w1-2")
+        # Auto-balanced 6+4 -> 6+6
+        self.assertEqual(coerced["widgets"][1]["span"], 6)
+        self.assertTrue(coerced["suggested_followups"])
+
+        digest = build_telemetry_digest(
+            {"host": {"hostname": "box"}, "cpu": {"percent": 15.0}, "memory": {"percent": 40.0}},
+            recent_events=[],
+            actions=[{"id": "sentinel-status"}],
+        )
+        self.assertEqual(digest["host"], "box")
+        self.assertEqual(digest["action_ids"], ["sentinel-status"])
+
+    def test_genui_http_endpoints_and_workspaces(self) -> None:
+        from unittest import mock
+        from sentinel_console.genui_engine import preset_blueprints
+
+        with tempfile.TemporaryDirectory() as td:
+            cfg = ConsoleConfig(
+                host="127.0.0.1",
+                port=18789,
+                state_dir=Path(td) / "state",
+                config_dir=Path(td) / "config",
+                bridge_snapshot_path=Path(td) / "no-bridge.json",
+            )
+            server, runtime = create_server(cfg, enable_journal_watcher=False)
+            thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True)
+            thread.start()
+            base = f"http://127.0.0.1:{cfg.port}"
+            try:
+                with urllib.request.urlopen(f"{base}/api/v1/genui/presets", timeout=3) as resp:
+                    presets_res = json.loads(resp.read().decode("utf-8"))
+                self.assertGreaterEqual(len(presets_res["presets"]), 6)
+
+                # Save, list, and delete workspace
+                req_save = urllib.request.Request(
+                    f"{base}/api/v1/genui/workspaces",
+                    data=json.dumps({"name": "Test View", "blueprint": preset_blueprints()[1]["blueprint"]}).encode("utf-8"),
+                    headers={"Content-Type": "application/json", "X-Console-Token": runtime.api_token, "Origin": base},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req_save, timeout=3) as resp:
+                    saved = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(saved["ok"])
+                wid = saved["workspace"]["id"]
+
+                with urllib.request.urlopen(f"{base}/api/v1/genui/workspaces", timeout=3) as resp:
+                    listed = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(listed["count"], 1)
+
+                req_del = urllib.request.Request(
+                    f"{base}/api/v1/genui/workspaces/{wid}/delete",
+                    data=b"{}",
+                    headers={"Content-Type": "application/json", "X-Console-Token": runtime.api_token, "Origin": base},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req_del, timeout=3) as resp:
+                    deleted = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(deleted["ok"])
+
+                # Mocked Ollama generation call
+                mock_resp_payload = {
+                    "message": {
+                        "content": json.dumps(
+                            {
+                                "title": "Mock GenUI",
+                                "subtitle": "Test",
+                                "accent": "violet",
+                                "density": "compact",
+                                "rationale": "Testing local Ollama GenUI.",
+                                "suggested_followups": ["Add process table"],
+                                "widgets": [
+                                    {"id": "k1", "type": "kpi_strip", "title": "Vitals", "span": 12, "config": {"metrics": ["cpu", "gpu"]}}
+                                ],
+                            }
+                        )
+                    }
+                }
+
+                class FakeResp:
+                    def __enter__(self):
+                        return self
+
+                    def __exit__(self, *args):
+                        return False
+
+                    def read(self):
+                        return json.dumps(mock_resp_payload).encode("utf-8")
+
+                real_urlopen = urllib.request.urlopen
+
+                def selective_urlopen(req, *args, **kwargs):
+                    url = req.full_url if hasattr(req, "full_url") else str(req)
+                    if "11434" in url:
+                        return FakeResp()
+                    return real_urlopen(req, *args, **kwargs)
+
+                with mock.patch("urllib.request.urlopen", side_effect=selective_urlopen):
+                    req_gen = urllib.request.Request(
+                        f"{base}/api/v1/genui/generate",
+                        data=json.dumps({"prompt": "Show CPU and GPU vitals", "model": "gemma4-fast:latest"}).encode("utf-8"),
+                        headers={"Content-Type": "application/json", "X-Console-Token": runtime.api_token, "Origin": base},
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(req_gen, timeout=5) as resp:
+                        gen_res = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(gen_res["ok"])
+                self.assertEqual(gen_res["blueprint"]["title"], "Mock GenUI")
+            finally:
+                server.shutdown()
+                server.server_close()
+                runtime.stop()
+
+
 if __name__ == "__main__":
     unittest.main()
