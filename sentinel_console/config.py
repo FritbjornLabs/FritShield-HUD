@@ -57,6 +57,8 @@ class ConsoleConfig:
         default_factory=lambda: Path("/run/sentinel-console-bridge/snapshot.json")
     )
     ollama_url: str = "http://127.0.0.1:11434"
+    ollama_default_model: str = "gemma4-fast:latest"
+    ollama_timeout_sec: float = 120.0
     sentinel_stack_dir: Path = field(
         default_factory=lambda: Path.home() / "sentinel-stack"
     )
@@ -73,6 +75,7 @@ class ConsoleConfig:
         self.port = int(self.port)
         self.sample_interval_sec = max(0.5, min(10.0, float(self.sample_interval_sec)))
         self.history_retention_hours = max(1, min(168, int(self.history_retention_hours)))
+        self.ollama_timeout_sec = max(10.0, min(240.0, float(self.ollama_timeout_sec)))
         self.state_dir = Path(self.state_dir)
         self.config_dir = Path(self.config_dir)
         self.bridge_snapshot_path = Path(self.bridge_snapshot_path)
@@ -94,6 +97,10 @@ class ConsoleConfig:
     @property
     def pause_state_path(self) -> Path:
         return self.state_dir / "pause_state.json"
+
+    @property
+    def workspaces_path(self) -> Path:
+        return self.state_dir / "workspaces.json"
 
     @property
     def custom_actions_path(self) -> Path:
@@ -135,6 +142,12 @@ class ConsoleConfig:
             kwargs["bridge_snapshot_path"] = Path(data["bridge_snapshot_path"])
         if "ollama_url" in data:
             kwargs["ollama_url"] = str(data["ollama_url"])
+        if "ollama_default_model" in data:
+            kwargs["ollama_default_model"] = str(data["ollama_default_model"])
+        if os.environ.get("SENTINEL_CONSOLE_OLLAMA_MODEL"):
+            kwargs["ollama_default_model"] = os.environ["SENTINEL_CONSOLE_OLLAMA_MODEL"]
+        if "ollama_timeout_sec" in data:
+            kwargs["ollama_timeout_sec"] = float(data["ollama_timeout_sec"])
         if "sentinel_stack_dir" in data:
             kwargs["sentinel_stack_dir"] = Path(data["sentinel_stack_dir"])
         if "services" in data and isinstance(data["services"], list):

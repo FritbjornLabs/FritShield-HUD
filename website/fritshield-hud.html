@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta http-equiv="X-Content-Type-Options" content="nosniff">
     <meta http-equiv="Referrer-Policy" content="strict-origin-when-cross-origin">
-    <meta name="description" content="FritShield HUD by Fritbjörn Labs — Strictly local-only (127.0.0.1) live Linux security telemetry HUD, KernelShield EDR &amp; AI Knowledge-Gap Loop monitor, timeline graphs, and interactive terminal command deck for FritShield AI.">
+    <meta name="description" content="FritShield HUD by Fritbjörn Labs — Strictly local-only (127.0.0.1) Ollama-powered Generative UI Linux security telemetry HUD, KernelShield EDR &amp; AI Knowledge-Gap Loop monitor, timeline graphs, and interactive terminal command deck for FritShield AI.">
     <meta name="keywords" content="FritShield HUD, Linux security dashboard, local telemetry HUD, Linux EDR monitor, Ollama monitor, Ubuntu system telemetry, Sentinel Console, Fritbjörn Labs">
     <link rel="canonical" href="https://fritbjornlabs.com/fritshield-hud.html">
     <meta property="og:type" content="website">
@@ -82,13 +82,13 @@
         <section class="hero">
             <div class="hero-eyebrow">
                 <span class="pill pill-cyan">Strictly Local-Only &bull; 127.0.0.1</span>
-                <span class="pill pill-emerald">Live Telemetry Companion for FritShield AI</span>
+                <span class="pill pill-emerald">Ollama-Powered Generative UI HUD</span>
                 <span class="pill pill-gold">Zero Pip Dependencies &bull; Free Attribution License</span>
             </div>
             <h1 class="gradient-cyan">FritShield HUD</h1>
-            <p style="margin:-0.6rem 0 1rem; font-size:0.95rem; color:var(--text-secondary);"><strong>Local Linux Telemetry &amp; Security Command Deck</strong> &mdash; <em>formerly Sentinel Console</em></p>
+            <p style="margin:-0.6rem 0 1rem; font-size:0.95rem; color:var(--text-secondary);"><strong>Local Ollama Generative UI Telemetry &amp; Security Command Deck</strong> &mdash; <em>formerly Sentinel Console</em></p>
             <p class="hero-lead">
-                A standalone, strictly local-only live telemetry HUD, <strong>Self-Improving AI &amp; Knowledge-Gap Loop monitor</strong>, timeline graph dashboard, running activity report stream, and interactive terminal command deck built by <strong>Fritbjörn Labs</strong>. Designed as a separate, decoupled API companion for <a href="fritshield.html">FritShield AI</a> &mdash; plugging into your local Linux host with <strong>zero code changes</strong> to Sentinel Stack and zero remote exposure.
+                A standalone, strictly local-only <strong>Ollama-powered Generative UI</strong> live telemetry HUD, <strong>Self-Improving AI &amp; Knowledge-Gap Loop monitor</strong>, timeline graph dashboard, running activity report stream, and interactive terminal command deck built by <strong>Fritbjörn Labs</strong>. Describe the view you need in plain English (or click <strong>Auto-Compose</strong>) and your local Gemma/Ollama model synthesizes a live-bound 12-column dashboard with <strong>zero code changes</strong> to Sentinel Stack and zero remote exposure.
             </p>
             <div class="btn-group">
                 <a href="#preview" class="btn btn-cyan">Live HUD Preview &darr;</a>
@@ -133,16 +133,16 @@
             <div class="grid-3">
                 <article class="card card-cyan">
                     <div>
-                        <span class="pill pill-cyan" style="margin-bottom:0.85rem;">01 / Live Timelines</span>
-                        <h3>Active Measurements &amp; Graphs</h3>
+                        <span class="pill pill-cyan" style="margin-bottom:0.85rem;">01 / Generative UI &amp; Timelines</span>
+                        <h3>Local Ollama GenUI &amp; Live Graphs</h3>
                         <p>
-                            1-second Server-Sent Events (SSE) sampling backed by a local SQLite time-series ring buffer (5m, 15m, 1h, and 6h zoomable windows with hover crosshair readouts):
+                            Prompt your local Ollama models (<code>gemma4-fast</code>, <code>gemma4-smart</code>, <code>gemma4:e2b</code>) to compose or conversationally <strong>Refine</strong> a live-bound 12-column HUD from 14 real-time widgets, backed by 1-second SSE streaming and local SQLite history:
                         </p>
                         <ul class="check-list">
-                            <li>CPU total, per-core bars, load average &amp; thermal zones</li>
-                            <li>System RAM, Swap &amp; NVIDIA GPU / VRAM / temperature</li>
-                            <li>Live Network RX/TX &amp; Disk Read/Write throughput</li>
-                            <li>Sentinel Scan, Kernel EDR trigger &amp; Anomaly pulse chart</li>
+                            <li><strong>Natural-Language HUD Studio &amp; Auto-Compose</strong>: schema-validated JSON blueprints, 6 instant presets, Deep Think toggle, Undo/Redo, Blueprint JSON Inspector &amp; local Saved Views</li>
+                            <li>SVG radial arc gauges, per-core CPU bars, load average &amp; thermal zones</li>
+                            <li>System RAM, Swap &amp; NVIDIA GPU / VRAM / temperature + Ollama VRAM monitor</li>
+                            <li>Live Network RX/TX, Disk Read/Write &amp; Sentinel EDR/Anomaly pulse charts</li>
                         </ul>
                     </div>
                 </article>
@@ -292,6 +292,16 @@
                             <td><code>POST</code></td>
                             <td><code>/api/v1/actions/{id}/launch</code></td>
                             <td>Spawn local terminal running the registered action (requires <code>X-Console-Token</code>)</td>
+                        </tr>
+                        <tr>
+                            <td><code>GET / POST</code></td>
+                            <td><code>/api/v1/genui/models</code><br><code>/api/v1/genui/presets</code><br><code>/api/v1/genui/generate</code></td>
+                            <td>Discover local Ollama models, fetch 6 built-in HUD presets &amp; 14 widget types, or generate/refine a live-bound HUD blueprint via local Ollama (<code>POST</code> requires <code>X-Console-Token</code>)</td>
+                        </tr>
+                        <tr>
+                            <td><code>GET / POST / DELETE</code></td>
+                            <td><code>/api/v1/genui/validate</code><br><code>/api/v1/genui/workspaces</code></td>
+                            <td>Validate live-edited Blueprint JSON and manage locally saved Generative UI HUD workspaces</td>
                         </tr>
                         <tr>
                             <td><code>GET</code></td>

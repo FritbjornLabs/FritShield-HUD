@@ -25,6 +25,12 @@ from .actions import ActionRegistry
 from .bridge_client import BridgeClient
 from .collectors import HostTelemetryCollector
 from .config import ConsoleConfig
+from .genui_engine import (
+    WIDGET_TYPES,
+    OllamaGenUIEngine,
+    normalize_blueprint,
+    preset_blueprints,
+)
 from .journal_watcher import JournalWatcher
 from .storage import TelemetryStore
 
@@ -92,6 +98,12 @@ class ConsoleRuntime:
             console_repo_dir=config.console_repo_dir,
             local_cache_path=config.local_snapshot_cache_path,
             custom_actions_path=config.custom_actions_path,
+        )
+        self.genui = OllamaGenUIEngine(
+            ollama_url=config.ollama_url,
+            default_model=config.ollama_default_model,
+            workspaces_path=config.workspaces_path,
+            timeout_sec=config.ollama_timeout_sec,
         )
         self.broker = SSEBroker()
         self.watcher = JournalWatcher(self.store, on_event=self._on_live_event)
@@ -196,6 +208,23 @@ class ConsoleRuntime:
     def current_snapshot(self) -> dict[str, Any]:
         with self._latest_lock:
             return dict(self._latest_snapshot)
+
+    def valid_action_ids(self) -> set[str]:
+        return {a.id for a in self.actions.list_actions()}
+
+    def record_genui_event(self, prompt: str, model: str, title: str, widget_count: int, elapsed_ms: int) -> None:
+        ev = self.store.add_event(
+            ts=time.time(),
+            source="ollama",
+            severity="ok",
+            category="ollama_engine",
+            title=f"GenUI Composed: {title}",
+            message=f"Model `{model}` synthesized {widget_count} live widgets in {elapsed_ms}ms for prompt: \"{prompt[:120]}\"",
+            details={"model": model, "widget_count": widget_count, "elapsed_ms": elapsed_ms},
+            dedup_key=None,
+        )
+        if ev:
+            self.broker.publish("event", ev)
 
     def get_knowledge_loop_state(
         self,
@@ -902,6 +931,25 @@ def build_openapi_spec(host: str, port: int) -> dict[str, Any]:
                     "summary": "Launch a registered command in a local desktop terminal (requires X-Console-Token)"
                 }
             },
+            "/api/v1/genui/models": {"get": {"summary": "Local Ollama reachability, installed & running models for Generative UI"}},
+            "/api/v1/genui/presets": {"get": {"summary": "Built-in instant Generative UI HUD presets and supported live widget types"}},
+            "/api/v1/genui/generate": {
+                "post": {
+                    "summary": "Generate or conversationally refine a live-bound HUD blueprint via local Ollama (requires X-Console-Token)"
+                }
+            },
+            "/api/v1/genui/validate": {
+                "post": {
+                    "summary": "Validate and normalize a user-edited HUD blueprint JSON payload (requires X-Console-Token)"
+                }
+            },
+            "/api/v1/genui/workspaces": {
+                "get": {"summary": "List locally saved Generative UI HUD workspaces"},
+                "post": {"summary": "Save a Generative UI HUD blueprint as a named local workspace (requires X-Console-Token)"},
+            },
+            "/api/v1/genui/workspaces/{id}": {
+                "delete": {"summary": "Delete a locally saved Generative UI HUD workspace (requires X-Console-Token)"}
+            },
         },
     }
 
@@ -1058,6 +1106,9 @@ def make_handler(runtime: ConsoleRuntime) -> type[BaseHTTPRequestHandler]:
                         "version": __version__,
                         "bind": f"{runtime.config.host}:{runtime.config.port}",
                         "local_only": True,
+                        "genui_enabled": True,
+                        "ollama_url": runtime.config.ollama_url,
+                        "default_model": runtime.config.ollama_default_model,
                         "uptime_sec": round(time.time() - runtime.started_at, 1),
                         "sse_clients": runtime.broker.client_count,
                         "bridge_connected": runtime.bridge.read().get("connected", False),
@@ -1130,11 +1181,46 @@ def make_handler(runtime: ConsoleRuntime) -> type[BaseHTTPRequestHandler]:
                 self._send_json(HTTPStatus.OK, {"count": len(acts), "actions": acts})
                 return
 
+            if path == "/api/v1/genui/models":
+                self._send_json(HTTPStatus.OK, runtime.genui.list_models())
+                return
+
+            if path == "/api/v1/genui/presets":
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "widget_types": sorted(WIDGET_TYPES),
+                        "presets": preset_blueprints(),
+                    },
+                )
+                return
+
+            if path == "/api/v1/genui/workspaces":
+                ws = runtime.genui.list_workspaces()
+                self._send_json(HTTPStatus.OK, {"count": len(ws), "workspaces": ws})
+                return
+
             if path == "/api/v1/stream":
                 self._handle_sse()
                 return
 
             self._serve_static(path)
+
+        def do_DELETE(self) -> None:
+            if not self._check_local_host():
+                return
+            if not self._check_post_auth():
+                return
+            path = urlparse(self.path).path
+            if path.startswith("/api/v1/genui/workspaces/"):
+                wid = path[len("/api/v1/genui/workspaces/") :].strip("/")
+                deleted = runtime.genui.delete_workspace(wid)
+                if not deleted:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"error": "Workspace not found"})
+                    return
+                self._send_json(HTTPStatus.OK, {"ok": True, "deleted": wid})
+                return
+            self._send_json(HTTPStatus.NOT_FOUND, {"error": "Unknown endpoint"})
 
         def do_POST(self) -> None:
             if not self._check_local_host():
@@ -1147,12 +1233,101 @@ def make_handler(runtime: ConsoleRuntime) -> type[BaseHTTPRequestHandler]:
 
             content_len = int(self.headers.get("Content-Length") or "0")
             body_data: dict[str, Any] = {}
-            if 0 < content_len <= 65536:
+            if content_len > 262144:
+                self._send_json(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"error": "Request body too large"})
+                return
+            if content_len > 0:
                 try:
-                    body_data = json.loads(self.rfile.read(content_len).decode("utf-8"))
+                    raw_body = json.loads(self.rfile.read(content_len).decode("utf-8"))
+                    if not isinstance(raw_body, dict):
+                        self._send_json(HTTPStatus.BAD_REQUEST, {"error": "JSON object expected"})
+                        return
+                    body_data = raw_body
                 except Exception:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Invalid JSON body"})
                     return
+
+            if path == "/api/v1/genui/generate":
+                prompt = str(body_data.get("prompt") or "")
+                model = str(body_data.get("model") or "").strip() or None
+                mode = str(body_data.get("mode") or "new").strip().lower()
+                if mode not in ("new", "refine"):
+                    mode = "new"
+                think = bool(body_data.get("think", False))
+                auto_compose = bool(body_data.get("auto_compose", False))
+                current_bp = body_data.get("current_blueprint")
+                if not isinstance(current_bp, dict):
+                    current_bp = None
+
+                if not auto_compose and not prompt.strip():
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Please enter a HUD prompt or use Auto-Compose."})
+                    return
+
+                snap = runtime.current_snapshot()
+                recent_events = runtime.store.list_events(limit=12)
+                acts = [a.to_public_dict() for a in runtime.actions.list_actions()]
+                try:
+                    result = runtime.genui.generate_blueprint(
+                        prompt=prompt,
+                        snapshot=snap,
+                        recent_events=recent_events,
+                        actions=acts,
+                        model=model,
+                        mode=mode,
+                        current_blueprint=current_bp,
+                        think=think,
+                        auto_compose=auto_compose,
+                    )
+                except Exception as exc:
+                    self._send_json(HTTPStatus.BAD_GATEWAY, {"ok": False, "error": str(exc)})
+                    return
+
+                bp = result["blueprint"]
+                meta = result["meta"]
+                runtime.record_genui_event(
+                    prompt=prompt or "Auto-Compose Live State",
+                    model=meta["model"],
+                    title=bp["title"],
+                    widget_count=len(bp["widgets"]),
+                    elapsed_ms=meta["elapsed_ms"],
+                )
+                self._send_json(HTTPStatus.OK, result)
+                return
+
+            if path == "/api/v1/genui/validate":
+                raw_bp = body_data.get("blueprint", body_data)
+                try:
+                    bp = normalize_blueprint(raw_bp, valid_action_ids=runtime.valid_action_ids())
+                except Exception as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
+                    return
+                self._send_json(HTTPStatus.OK, {"ok": True, "blueprint": bp})
+                return
+
+            if path == "/api/v1/genui/workspaces":
+                name = str(body_data.get("name") or "").strip()
+                raw_bp = body_data.get("blueprint")
+                if not name or not isinstance(raw_bp, dict):
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Fields 'name' and 'blueprint' are required."})
+                    return
+                entry = runtime.genui.save_workspace(
+                    name=name,
+                    blueprint=raw_bp,
+                    valid_action_ids=runtime.valid_action_ids(),
+                    prompt=str(body_data.get("prompt") or ""),
+                    model=str(body_data.get("model") or ""),
+                )
+                self._send_json(HTTPStatus.OK, {"ok": True, "workspace": entry})
+                return
+
+            if path.startswith("/api/v1/genui/workspaces/") and path.endswith("/delete"):
+                wid = path[len("/api/v1/genui/workspaces/") : -len("/delete")].strip("/")
+                deleted = runtime.genui.delete_workspace(wid)
+                if not deleted:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"error": "Workspace not found"})
+                    return
+                self._send_json(HTTPStatus.OK, {"ok": True, "deleted": wid})
+                return
 
             if path == "/api/v1/ai-advisor/cooldown":
                 if "enabled" not in body_data or not isinstance(body_data.get("enabled"), bool):

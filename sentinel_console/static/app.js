@@ -10,31 +10,39 @@
     events: [],
     actions: [],
     latest: null,
+    ollamaInfo: { reachable: false, default_model: "gemma4-fast:latest", installed: [], running: [] },
+    presets: [],
+    workspaces: [],
+    activePresetId: "full-overview",
+    mode: "new", // "new" | "refine"
+    generating: false,
+    genTimer: null,
+    blueprint: null,
+    blueprintMeta: { source: "preset", model: "", elapsed_ms: 0, prompt: "", thinking_preview: "" },
+    undoStack: [],
+    redoStack: [],
+    widgetInstances: new Map(), // wid -> { widget, el, update(), extraState }
+    hoverIndex: {},
+    pendingAction: null,
     aiCooldown: { known: false, enabled: null, seconds: null, source: "unknown", helper_path: "" },
     monitoring: { paused: false, status: "active", paused_at: null, paused_units: [], stopped_units: [], units: {}, helper_path: "" },
     monitorModalMode: "pause",
-    pendingAction: null,
+    klShowOptional: true,
     sse: null,
-    lastTelemetryAt: 0,
-    hoverIndex: {},
-    eventsRequestSeq: 0,
-    searchDebounceTimer: null,
   };
 
-  function showBannerNotice(htmlMsg) {
-    let el = document.getElementById("origin-banner");
-    if (!el) {
-      el = document.createElement("div");
-      el.id = "origin-banner";
-      el.style.cssText =
-        "background:rgba(245,158,11,0.16);border-bottom:1px solid #f59e0b;color:#fde68a;padding:0.7rem 1.25rem;font-size:0.86rem;text-align:center;";
-      document.body.insertBefore(el, document.querySelector("main"));
-    }
-    el.innerHTML = htmlMsg;
+  // ---------- Safe Formatting & DOM Helpers ----------
+  function esc(str) {
+    return String(str == null ? "" : str)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
   }
 
-  // ---------- Helpers ----------
   function fmtTime(ts) {
+    if (!ts) return "--:--:--";
     const d = new Date(ts * 1000);
     return d.toLocaleTimeString([], { hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit" });
   }
@@ -50,9 +58,10 @@
   }
 
   function fmtRate(kbs) {
-    if (kbs == null || Number.isNaN(kbs)) return "--";
-    if (kbs >= 1024) return `${(kbs / 1024).toFixed(2)} MB/s`;
-    return `${kbs.toFixed(1)} KB/s`;
+    if (kbs == null || Number.isNaN(Number(kbs))) return "--";
+    const v = Number(kbs);
+    if (v >= 1024) return `${(v / 1024).toFixed(2)} MB/s`;
+    return `${v.toFixed(1)} KB/s`;
   }
 
   function fmtDuration(secs) {
@@ -70,6 +79,7 @@
 
   function toast(msg, isError = false) {
     const wrap = document.getElementById("toast-container");
+    if (!wrap) return;
     const el = document.createElement("div");
     el.className = `toast${isError ? " error" : ""}`;
     el.textContent = msg;
@@ -78,7 +88,7 @@
       el.style.opacity = "0";
       el.style.transition = "opacity 0.25s ease";
       setTimeout(() => el.remove(), 260);
-    }, 3800);
+    }, 4200);
   }
 
   async function apiGet(path) {
@@ -101,9 +111,67 @@
     return data;
   }
 
-  // ---------- High-DPI Canvas Line/Bar Timeline Renderer ----------
-  function drawChart(canvasId, tipId, seriesList, options = {}) {
-    const canvas = document.getElementById(canvasId);
+  // ---------- Series Definitions for Charts ----------
+  const SERIES_META = {
+    cpu_pct: { label: "CPU %", color: "#22d3ee", fill: "rgba(34, 211, 238, 0.14)", fmt: (v) => `${v.toFixed(1)}%` },
+    cpu_temp_c: { label: "CPU Temp", color: "#f59e0b", fmt: (v) => `${v.toFixed(1)}°C` },
+    gpu_temp_c: { label: "GPU Temp", color: "#a78bfa", fmt: (v) => `${v.toFixed(1)}°C` },
+    mem_pct: { label: "RAM %", color: "#34d399", fill: "rgba(52, 211, 153, 0.14)", fmt: (v) => `${v.toFixed(1)}%` },
+    swap_pct: { label: "Swap %", color: "#a78bfa", fmt: (v) => `${v.toFixed(1)}%` },
+    gpu_pct: { label: "GPU %", color: "#f59e0b", fmt: (v) => `${v.toFixed(1)}%` },
+    gpu_mem_pct: { label: "VRAM %", color: "#fb7185", fmt: (v) => `${v.toFixed(1)}%` },
+    disk_pct: { label: "Disk %", color: "#34d399", fmt: (v) => `${v.toFixed(1)}%` },
+    net_rx_kbs: { label: "Net RX", color: "#22d3ee", fill: "rgba(34, 211, 238, 0.10)", fmt: fmtRate },
+    net_tx_kbs: { label: "Net TX", color: "#a78bfa", fmt: fmtRate },
+    disk_read_kbs: { label: "Disk R", color: "#34d399", fmt: fmtRate },
+    disk_write_kbs: { label: "Disk W", color: "#f59e0b", fmt: fmtRate },
+    scans_seen: { label: "Scans", color: "#34d399", fmt: (v) => `${v}` },
+    edr_events: { label: "EDR", color: "#f59e0b", fmt: (v) => `${v}` },
+    anomalies_seen: { label: "Anomalies", color: "#fb7185", fmt: (v) => `${v}` },
+  };
+
+  function resolveChartSpec(cfg) {
+    const preset = cfg.preset || "cpu_thermal";
+    if (preset === "memory_gpu") {
+      return {
+        series: ["mem_pct", "gpu_pct", "gpu_mem_pct"],
+        options: { fixedMax: 100, unit: "%", mode: "line" },
+      };
+    }
+    if (preset === "network_disk") {
+      return {
+        series: ["net_rx_kbs", "net_tx_kbs", "disk_read_kbs", "disk_write_kbs"],
+        options: { minMax: 64, unit: "rate", mode: "line" },
+      };
+    }
+    if (preset === "sentinel_pulse") {
+      return {
+        series: ["scans_seen", "edr_events", "anomalies_seen"],
+        options: { minMax: 5, unit: "count", mode: "bars" },
+      };
+    }
+    if (preset === "custom" && Array.isArray(cfg.series) && cfg.series.length) {
+      const keys = cfg.series.filter((k) => SERIES_META[k]);
+      const allRate = keys.every((k) => k.endsWith("_kbs"));
+      const allCount = keys.every((k) => ["scans_seen", "edr_events", "anomalies_seen"].includes(k));
+      const allPctOrTemp = keys.every((k) => k.endsWith("_pct") || k.endsWith("_c"));
+      return {
+        series: keys,
+        options: {
+          fixedMax: allPctOrTemp ? 100 : undefined,
+          minMax: allRate ? 64 : allCount ? 5 : 10,
+          unit: allRate ? "rate" : allCount ? "count" : "%",
+          mode: cfg.mode || (allCount ? "bars" : "line"),
+        },
+      };
+    }
+    return {
+      series: ["cpu_pct", "cpu_temp_c", "gpu_temp_c"],
+      options: { fixedMax: 100, unit: "%", mode: "line" },
+    };
+  }
+
+  function drawCanvasChart(canvas, tipEl, seriesKeys, options = {}) {
     if (!canvas) return;
     const rect = canvas.getBoundingClientRect();
     if (rect.width < 10 || rect.height < 10) return;
@@ -121,7 +189,6 @@
     ctx.scale(dpr, dpr);
     const W = rect.width;
     const H = rect.height;
-
     ctx.clearRect(0, 0, W, H);
 
     const pad = { top: 14, right: 12, bottom: 22, left: 42 };
@@ -137,7 +204,7 @@
       return;
     }
 
-    // Determine Y max
+    const seriesList = seriesKeys.map((k) => ({ key: k, ...(SERIES_META[k] || { label: k, color: "#22d3ee" }) }));
     let yMax = options.fixedMax || 100;
     if (!options.fixedMax) {
       let peak = options.minMax || 10;
@@ -150,7 +217,6 @@
       yMax = peak * 1.18;
     }
 
-    // Horizontal gridlines & labels
     const ticks = 4;
     ctx.strokeStyle = "rgba(30, 46, 69, 0.7)";
     ctx.lineWidth = 1;
@@ -174,23 +240,15 @@
       ctx.fillText(label, 5, y + 3);
     }
 
-    // Time axis labels (start, mid, end)
     const firstTs = points[0].ts;
     const lastTs = points[points.length - 1].ts;
-    const midTs = (firstTs + lastTs) / 2;
     ctx.fillStyle = "#6c84a3";
     ctx.fillText(fmtTime(firstTs), pad.left, H - 6);
-    ctx.fillText(fmtTime(midTs), pad.left + plotW / 2 - 24, H - 6);
+    ctx.fillText(fmtTime((firstTs + lastTs) / 2), pad.left + plotW / 2 - 24, H - 6);
     ctx.fillText(fmtTime(lastTs), Math.max(pad.left, W - pad.right - 52), H - 6);
 
-    const xFor = (idx) => {
-      if (points.length <= 1) return pad.left + plotW;
-      return pad.left + (idx / (points.length - 1)) * plotW;
-    };
-    const yFor = (val) => {
-      const clamped = Math.max(0, Math.min(yMax, val));
-      return pad.top + plotH * (1 - clamped / yMax);
-    };
+    const xFor = (idx) => (points.length <= 1 ? pad.left + plotW : pad.left + (idx / (points.length - 1)) * plotW);
+    const yFor = (val) => pad.top + plotH * (1 - Math.max(0, Math.min(yMax, val)) / yMax);
 
     if (options.mode === "bars") {
       const barW = Math.max(2, Math.min(10, plotW / Math.max(points.length, 20)));
@@ -227,11 +285,9 @@
           lastX = x;
         });
         if (!started) return;
-
         ctx.strokeStyle = s.color;
-        ctx.lineWidth = s.width || 1.8;
+        ctx.lineWidth = 1.8;
         ctx.stroke();
-
         if (s.fill) {
           ctx.lineTo(lastX, pad.top + plotH);
           ctx.lineTo(firstX, pad.top + plotH);
@@ -242,10 +298,8 @@
       });
     }
 
-    // Hover crosshair
-    const hi = state.hoverIndex[canvasId];
-    const tip = document.getElementById(tipId);
-    if (hi != null && hi >= 0 && hi < points.length && tip) {
+    const hi = state.hoverIndex[canvas.id];
+    if (hi != null && hi >= 0 && hi < points.length && tipEl) {
       const p = points[hi];
       const hx = xFor(hi);
       ctx.strokeStyle = "rgba(230, 238, 249, 0.35)";
@@ -260,1618 +314,1758 @@
       seriesList.forEach((s) => {
         const v = p[s.key];
         const formatted = v == null ? "N/A" : s.fmt ? s.fmt(v) : `${v}`;
-        lines.push(`<span style="color:${s.color}">${s.label}:</span> ${formatted}`);
+        lines.push(`<span style="color:${s.color}">${esc(s.label)}:</span> ${esc(formatted)}`);
       });
-      tip.innerHTML = lines.join("<br>");
-      tip.style.display = "block";
-      const leftPos = hx + 12 + tip.offsetWidth > W ? Math.max(4, hx - tip.offsetWidth - 12) : hx + 12;
-      tip.style.left = `${leftPos}px`;
-      tip.style.top = `10px`;
-    } else if (tip) {
-      tip.style.display = "none";
+      tipEl.innerHTML = lines.join("<br>");
+      tipEl.style.display = "block";
+      const leftPos = hx + 12 + tipEl.offsetWidth > W ? Math.max(4, hx - tipEl.offsetWidth - 12) : hx + 12;
+      tipEl.style.left = `${leftPos}px`;
+      tipEl.style.top = `10px`;
+    } else if (tipEl) {
+      tipEl.style.display = "none";
     }
-
     ctx.restore();
   }
 
-  function renderAllCharts() {
-    const pts = state.history;
-    const latest = pts[pts.length - 1];
-
-    drawChart(
-      "chart-cpu",
-      "tip-cpu",
-      [
-        { key: "cpu_pct", label: "CPU", color: "#22d3ee", fill: "rgba(34, 211, 238, 0.14)", fmt: (v) => `${v.toFixed(1)}%` },
-        { key: "cpu_temp_c", label: "CPU Temp", color: "#f59e0b", fmt: (v) => `${v.toFixed(1)}°C` },
-        { key: "gpu_temp_c", label: "GPU Temp", color: "#a78bfa", fmt: (v) => `${v.toFixed(1)}°C` },
-      ],
-      { fixedMax: 100, unit: "%" }
-    );
-
-    drawChart(
-      "chart-mem",
-      "tip-mem",
-      [
-        { key: "mem_pct", label: "RAM", color: "#34d399", fill: "rgba(52, 211, 153, 0.14)", fmt: (v) => `${v.toFixed(1)}%` },
-        { key: "gpu_pct", label: "GPU", color: "#f59e0b", fmt: (v) => `${v.toFixed(1)}%` },
-        { key: "gpu_mem_pct", label: "VRAM", color: "#fb7185", fmt: (v) => `${v.toFixed(1)}%` },
-      ],
-      { fixedMax: 100, unit: "%" }
-    );
-
-    drawChart(
-      "chart-io",
-      "tip-io",
-      [
-        { key: "net_rx_kbs", label: "Net RX", color: "#22d3ee", fill: "rgba(34, 211, 238, 0.1)", fmt: fmtRate },
-        { key: "net_tx_kbs", label: "Net TX", color: "#a78bfa", fmt: fmtRate },
-        { key: "disk_read_kbs", label: "Disk R", color: "#34d399", fmt: fmtRate },
-        { key: "disk_write_kbs", label: "Disk W", color: "#f59e0b", fmt: fmtRate },
-      ],
-      { minMax: 64, unit: "rate" }
-    );
-
-    drawChart(
-      "chart-pulse",
-      "tip-pulse",
-      [
-        { key: "scans_seen", label: "Scans", color: "#34d399", fmt: (v) => `${v}` },
-        { key: "edr_events", label: "EDR Triggers", color: "#f59e0b", fmt: (v) => `${v}` },
-        { key: "anomalies_seen", label: "Anomalies", color: "#fb7185", fmt: (v) => `${v}` },
-      ],
-      { mode: "bars", minMax: 5, unit: "count" }
-    );
-
-    if (latest) {
-      const cpuPeak = Math.max(...pts.map((p) => p.cpu_pct || 0)).toFixed(1);
-      document.getElementById("stats-cpu").textContent = `Now ${latest.cpu_pct.toFixed(1)}% • Peak ${cpuPeak}%`;
-      document.getElementById("stats-mem").textContent = `RAM ${latest.mem_pct.toFixed(1)}% • Swap ${latest.swap_pct.toFixed(1)}%`;
-      document.getElementById("stats-io").textContent = `RX ${fmtRate(latest.net_rx_kbs)} • W ${fmtRate(latest.disk_write_kbs)}`;
-      const totScans = pts.reduce((a, b) => a + (b.scans_seen || 0), 0);
-      const totEdr = pts.reduce((a, b) => a + (b.edr_events || 0), 0);
-      const totAnom = pts.reduce((a, b) => a + (b.anomalies_seen || 0), 0);
-      document.getElementById("stats-pulse").textContent = `Window: ${totScans} scans • ${totEdr} EDR • ${totAnom} anomalies`;
-    }
-  }
-
-  function wireChartHover(canvasId) {
-    const canvas = document.getElementById(canvasId);
-    if (!canvas) return;
-    canvas.addEventListener("mousemove", (ev) => {
-      const rect = canvas.getBoundingClientRect();
-      const padLeft = 42;
-      const padRight = 12;
-      const plotW = Math.max(10, rect.width - padLeft - padRight);
-      const relX = ev.clientX - rect.left - padLeft;
-      if (relX < 0 || relX > plotW || !state.history.length) {
-        state.hoverIndex[canvasId] = null;
-      } else {
-        const idx = Math.round((relX / plotW) * (state.history.length - 1));
-        state.hoverIndex[canvasId] = Math.max(0, Math.min(state.history.length - 1, idx));
-      }
-      renderAllCharts();
-    });
-    canvas.addEventListener("mouseleave", () => {
-      state.hoverIndex[canvasId] = null;
-      renderAllCharts();
-    });
-  }
-
-  // ---------- Render Live Telemetry Snapshot ----------
-  function renderSnapshot(snap) {
-    if (!snap || !snap.cpu) return;
-    state.latest = snap;
-
+  // ---------- Live Metric Extractors ----------
+  function extractKpiData(metricKey, snap) {
+    if (!snap) return { label: metricKey.toUpperCase(), sub: "--", val: "--", foot: "Waiting for telemetry..." };
+    const cpu = snap.cpu || {};
+    const mem = snap.memory || {};
+    const gpu = snap.gpu || null;
+    const disk = snap.disk || {};
+    const net = snap.network || {};
+    const ol = snap.ollama || {};
+    const kl = snap.knowledge_loop || {};
+    const klReq = kl.required || {};
     const host = snap.host || {};
-    document.getElementById("host-meta").textContent =
-      `${host.hostname || "localhost"} • Linux ${host.kernel || ""} (${host.arch || ""}) • ${host.cpu_count || "?"} cores • Up ${fmtUptime(host.uptime_sec)}`;
+    const bridge = snap.bridge || {};
+    const counts = snap.event_counts_1h || {};
+    const svcs = snap.services || [];
+    const healerSvc = svcs.find((s) => s.name === "sentinel-healer.service");
+    const webSvc = svcs.find((s) => s.name === "website-sentinel.timer");
 
-    // CPU
-    document.getElementById("kpi-cpu").textContent = `${snap.cpu.percent.toFixed(1)}%`;
-    document.getElementById("kpi-cpu-temp").textContent = snap.cpu.temp_c != null ? `${snap.cpu.temp_c.toFixed(1)} °C` : "Temp N/A";
-    document.getElementById("kpi-load").textContent = `Load: ${snap.cpu.load_1m} / ${snap.cpu.load_5m} / ${snap.cpu.load_15m}`;
-
-    const coreBars = document.getElementById("core-bars");
-    const cores = snap.cpu.per_core || [];
-    if (coreBars.childElementCount !== cores.length) {
-      coreBars.innerHTML = cores.map(() => '<div class="core-bar"><span></span></div>').join("");
-    }
-    cores.forEach((pct, i) => {
-      const span = coreBars.children[i]?.firstElementChild;
-      if (span) {
-        span.style.height = `${Math.max(6, Math.min(100, pct))}%`;
-        span.style.background = pct > 85 ? "#fb7185" : pct > 60 ? "#f59e0b" : "#22d3ee";
+    switch (metricKey) {
+      case "cpu":
+        return {
+          label: "CPU & Load",
+          sub: cpu.temp_c != null ? `${cpu.temp_c.toFixed(1)} °C` : "-- °C",
+          val: `${(cpu.percent ?? 0).toFixed(1)}%`,
+          foot: `Load: ${(cpu.load_1m ?? 0).toFixed(2)} / ${(cpu.load_5m ?? 0).toFixed(2)} / ${(cpu.load_15m ?? 0).toFixed(2)}`,
+          cores: cpu.per_core || [],
+        };
+      case "memory":
+        return {
+          label: "Memory & Swap",
+          sub: `Swap: ${(mem.swap_percent ?? 0).toFixed(0)}%`,
+          val: `${(mem.percent ?? 0).toFixed(1)}%`,
+          foot: `${((mem.used_mb || 0) / 1024).toFixed(1)} / ${((mem.total_mb || 0) / 1024).toFixed(1)} GiB`,
+          meter: { pct: mem.percent || 0, cls: "meter-cyan" },
+        };
+      case "gpu":
+        return gpu
+          ? {
+              label: "GPU & VRAM",
+              sub: gpu.temp_c != null ? `${gpu.temp_c.toFixed(0)} °C` : "-- °C",
+              val: `${(gpu.utilization_pct ?? 0).toFixed(0)}%`,
+              foot: `${gpu.name || "GPU"} • VRAM ${(gpu.memory_pct ?? 0).toFixed(0)}%`,
+              meter: { pct: gpu.memory_pct || 0, cls: "meter-amber" },
+            }
+          : {
+              label: "GPU & VRAM",
+              sub: "N/A",
+              val: "N/A",
+              foot: "No NVIDIA GPU detected",
+              meter: { pct: 0, cls: "meter-amber" },
+            };
+      case "vram":
+        return gpu
+          ? {
+              label: "GPU VRAM",
+              sub: gpu.temp_c != null ? `${gpu.temp_c.toFixed(0)} °C` : "--",
+              val: `${(gpu.memory_pct ?? 0).toFixed(1)}%`,
+              foot: `${gpu.memory_used_mb ?? "--"} / ${gpu.memory_total_mb ?? "--"} MiB`,
+              meter: { pct: gpu.memory_pct || 0, cls: "meter-amber" },
+            }
+          : { label: "GPU VRAM", sub: "N/A", val: "N/A", foot: "No GPU VRAM reported" };
+      case "disk":
+        return {
+          label: "Root Disk & I/O",
+          sub: `${(disk.free_gb ?? 0).toFixed(1)} GiB free`,
+          val: `${(disk.percent ?? 0).toFixed(1)}%`,
+          foot: `R: ${fmtRate(disk.read_kbs)} • W: ${fmtRate(disk.write_kbs)}`,
+          meter: { pct: disk.percent || 0, cls: "meter-emerald" },
+        };
+      case "network":
+        return {
+          label: "Network Throughput",
+          sub: `${(net.interfaces || []).length} ifaces`,
+          val: fmtRate((net.rx_kbs || 0) + (net.tx_kbs || 0)),
+          foot: `RX: ${fmtRate(net.rx_kbs)} • TX: ${fmtRate(net.tx_kbs)}`,
+        };
+      case "sentinel":
+        return {
+          label: "Sentinel Posture",
+          sub: bridge.connected ? "Bridge: Live" : "Bridge: Off",
+          val: healerSvc ? String(healerSvc.active_state || "unknown").toUpperCase() : "UNKNOWN",
+          foot: `WebShield: ${webSvc ? webSvc.active_state : "--"} • 1h Events: ${counts.total ?? 0}`,
+          sentinelAccent: true,
+        };
+      case "ollama": {
+        const running = ol.running_models || [];
+        const installed = ol.installed_models || [];
+        return {
+          label: "Local Ollama AI",
+          sub: ol.reachable ? `${installed.length} installed` : "OFFLINE",
+          val: running.length ? `${running.length} LOADED` : ol.reachable ? "READY" : "DOWN",
+          foot: running.length ? running.map((m) => m.name).join(", ") : "Idle — $0.00 local inference",
+        };
       }
-    });
-
-    // Memory
-    const mem = snap.memory;
-    document.getElementById("kpi-mem").textContent = `${mem.percent.toFixed(1)}%`;
-    document.getElementById("kpi-swap").textContent = `Swap: ${mem.swap_percent.toFixed(1)}%`;
-    document.getElementById("kpi-mem-detail").textContent =
-      `${(mem.used_mb / 1024).toFixed(2)} / ${(mem.total_mb / 1024).toFixed(2)} GiB`;
-    document.getElementById("meter-mem").style.width = `${Math.min(100, mem.percent)}%`;
-
-    // GPU
-    const gpu = snap.gpu;
-    if (gpu) {
-      document.getElementById("kpi-gpu").textContent = `${gpu.utilization_pct.toFixed(0)}%`;
-      document.getElementById("kpi-gpu-temp").textContent = `${gpu.temp_c.toFixed(0)} °C`;
-      document.getElementById("kpi-gpu-detail").textContent =
-        `${gpu.name.replace("NVIDIA GeForce ", "")} • ${Math.round(gpu.memory_used_mb)}/${Math.round(gpu.memory_total_mb)} MiB`;
-      document.getElementById("meter-gpu").style.width = `${Math.min(100, gpu.memory_pct)}%`;
-    } else {
-      document.getElementById("kpi-gpu").textContent = "N/A";
-      document.getElementById("kpi-gpu-temp").textContent = "--";
-      document.getElementById("kpi-gpu-detail").textContent = "No NVIDIA GPU detected";
-      document.getElementById("meter-gpu").style.width = "0%";
-    }
-
-    // Disk
-    const disk = snap.disk;
-    document.getElementById("kpi-disk").textContent = `${disk.percent.toFixed(1)}%`;
-    document.getElementById("kpi-disk-free").textContent = `${disk.free_gb.toFixed(1)} GiB free`;
-    document.getElementById("kpi-disk-io").textContent = `R: ${fmtRate(disk.read_kbs)} • W: ${fmtRate(disk.write_kbs)}`;
-    document.getElementById("meter-disk").style.width = `${Math.min(100, disk.percent)}%`;
-
-    // Network
-    const net = snap.network;
-    const combinedNet = (net.rx_kbs || 0) + (net.tx_kbs || 0);
-    document.getElementById("kpi-net").textContent = fmtRate(combinedNet);
-    document.getElementById("kpi-net-ifaces").textContent = `${(net.interfaces || []).length} ifaces`;
-    document.getElementById("kpi-net-detail").textContent = `RX: ${fmtRate(net.rx_kbs)} • TX: ${fmtRate(net.tx_kbs)}`;
-    document.getElementById("kpi-net-totals").textContent = `Session RX ${net.rx_total_mb} MB • TX ${net.tx_total_mb} MB`;
-
-    // Sentinel Posture
-    const ssum = snap.sentinel_summary || {};
-    const b = snap.bridge || {};
-    const mon = snap.monitoring || {};
-    const isMonPaused = Boolean(mon.paused);
-    const statusText = isMonPaused ? "PAUSED" : (b.status?.last_scan_health || ssum.last_healer_status || "ACTIVE");
-    const postureEl = document.getElementById("kpi-sentinel-state");
-    postureEl.textContent = statusText;
-    postureEl.style.color =
-      isMonPaused ? "#f59e0b" :
-      statusText.includes("HEALTHY") ? "#34d399" :
-      statusText.includes("ANOMAL") ? "#f59e0b" : "#e6eef9";
-
-    document.getElementById("kpi-bridge-tag").textContent = b.connected ? `Bridge: ${b.source === "systemd-bridge" ? "Live" : "Snapshot"}` : "Bridge: User-Space";
-    const webUnit = mon.units?.website;
-    const webText = (webUnit && webUnit.installed && !webUnit.active) ? "Paused" : (ssum.last_website_status || "Monitoring");
-    document.getElementById("kpi-website-state").textContent = `Website Sentinel: ${webText}`;
-    const ec = snap.event_counts_1h || {};
-    document.getElementById("kpi-events-1h").textContent = `1h Events: ${ec.total || 0} (${ec.warn || 0} warn, ${ec.alert || 0} alert)`;
-
-    // Services & Ollama
-    renderServices(snap.services || [], snap.ollama || {});
-    renderProcesses(snap.processes || []);
-    renderBridge(b);
-    if (snap.knowledge_loop) {
-      renderKnowledgeLoop(snap.knowledge_loop);
-    }
-    if (snap.ai_cooldown) {
-      renderCooldownStatus(snap.ai_cooldown);
-    }
-    if (snap.monitoring) {
-      renderMonitoringStatus(snap.monitoring);
+      case "cpu_temp":
+        return {
+          label: "CPU Thermal",
+          sub: `Load ${(cpu.load_1m ?? 0).toFixed(2)}`,
+          val: cpu.temp_c != null ? `${cpu.temp_c.toFixed(1)} °C` : "N/A",
+          foot: `CPU Util: ${(cpu.percent ?? 0).toFixed(1)}%`,
+          meter: { pct: Math.min(100, cpu.temp_c || 0), cls: (cpu.temp_c || 0) > 78 ? "meter-amber" : "meter-cyan" },
+        };
+      case "gpu_temp":
+        return {
+          label: "GPU Thermal",
+          sub: gpu ? `${(gpu.utilization_pct ?? 0).toFixed(0)}% util` : "N/A",
+          val: gpu && gpu.temp_c != null ? `${gpu.temp_c.toFixed(0)} °C` : "N/A",
+          foot: gpu ? `${gpu.name || "GPU"} • Fan/Power live` : "No GPU sensor",
+          meter: { pct: Math.min(100, (gpu && gpu.temp_c) || 0), cls: "meter-amber" },
+        };
+      case "swap":
+        return {
+          label: "Swap Usage",
+          sub: `RAM ${(mem.percent ?? 0).toFixed(0)}%`,
+          val: `${(mem.swap_percent ?? 0).toFixed(1)}%`,
+          foot: `${mem.swap_used_mb ?? 0} / ${mem.swap_total_mb ?? 0} MiB`,
+          meter: { pct: mem.swap_percent || 0, cls: "meter-cyan" },
+        };
+      case "load":
+        return {
+          label: "Load Average",
+          sub: `${cpu.cores || "--"} cores`,
+          val: `${(cpu.load_1m ?? 0).toFixed(2)}`,
+          foot: `5m: ${(cpu.load_5m ?? 0).toFixed(2)} • 15m: ${(cpu.load_15m ?? 0).toFixed(2)}`,
+        };
+      case "events_1h":
+        return {
+          label: "Events (1h)",
+          sub: `${counts.alert || 0} alerts`,
+          val: `${counts.total ?? 0}`,
+          foot: `Warn: ${counts.warn || 0} • Info: ${counts.info || 0} • OK: ${counts.ok || 0}`,
+        };
+      case "knowledge_gaps":
+        return {
+          label: "Knowledge Gaps",
+          sub: kl.status || "UNKNOWN",
+          val: `${klReq.user_unresolved_gaps ?? 0}`,
+          foot: `Skills: ${klReq.skill_count ?? 0} • Drills: ${klReq.drill_count ?? 0}`,
+        };
+      case "uptime":
+        return {
+          label: "Host Uptime",
+          sub: host.hostname || "localhost",
+          val: fmtUptime(host.uptime_sec),
+          foot: `Kernel ${host.kernel || "--"}`,
+        };
+      default:
+        return { label: metricKey.toUpperCase(), sub: "--", val: "--", foot: "" };
     }
   }
 
-  let showOptionalKlMetrics = (() => {
-    try {
-      return localStorage.getItem("sc_kl_optional") !== "0";
-    } catch (_) {
-      return true;
+  function extractGaugeData(gKey, snap) {
+    const cpu = (snap && snap.cpu) || {};
+    const mem = (snap && snap.memory) || {};
+    const gpu = (snap && snap.gpu) || null;
+    const disk = (snap && snap.disk) || {};
+    switch (gKey) {
+      case "cpu":
+        return { label: "CPU", pct: cpu.percent ?? 0, text: `${(cpu.percent ?? 0).toFixed(0)}%`, sub: `Load ${(cpu.load_1m ?? 0).toFixed(2)}` };
+      case "memory":
+        return { label: "RAM", pct: mem.percent ?? 0, text: `${(mem.percent ?? 0).toFixed(0)}%`, sub: `${((mem.used_mb || 0) / 1024).toFixed(1)} GiB` };
+      case "gpu":
+        return gpu
+          ? { label: "GPU", pct: gpu.utilization_pct ?? 0, text: `${(gpu.utilization_pct ?? 0).toFixed(0)}%`, sub: gpu.temp_c != null ? `${gpu.temp_c.toFixed(0)}°C` : "Active" }
+          : { label: "GPU", pct: 0, text: "N/A", sub: "No GPU" };
+      case "vram":
+        return gpu
+          ? { label: "VRAM", pct: gpu.memory_pct ?? 0, text: `${(gpu.memory_pct ?? 0).toFixed(0)}%`, sub: `${gpu.memory_used_mb ?? 0} MiB` }
+          : { label: "VRAM", pct: 0, text: "N/A", sub: "No GPU" };
+      case "disk":
+        return { label: "DISK", pct: disk.percent ?? 0, text: `${(disk.percent ?? 0).toFixed(0)}%`, sub: `${(disk.free_gb ?? 0).toFixed(0)}G free` };
+      case "cpu_temp":
+        return { label: "CPU °C", pct: Math.min(100, cpu.temp_c ?? 0), text: cpu.temp_c != null ? `${cpu.temp_c.toFixed(0)}°` : "N/A", sub: "Thermal" };
+      case "gpu_temp":
+        return { label: "GPU °C", pct: Math.min(100, (gpu && gpu.temp_c) ?? 0), text: gpu && gpu.temp_c != null ? `${gpu.temp_c.toFixed(0)}°` : "N/A", sub: "Thermal" };
+      case "swap":
+        return { label: "SWAP", pct: mem.swap_percent ?? 0, text: `${(mem.swap_percent ?? 0).toFixed(0)}%`, sub: `${mem.swap_used_mb ?? 0} MiB` };
+      default:
+        return { label: gKey.toUpperCase(), pct: 0, text: "--", sub: "" };
     }
-  })();
-  let lastKnowledgeLoop = null;
-
-  function renderKnowledgeLoop(kl) {
-    if (!kl || typeof kl !== "object") return;
-    lastKnowledgeLoop = kl;
-    const pill = document.getElementById("kl-status-pill");
-    const body = document.getElementById("knowledge-loop-body");
-    const toggleBtn = document.getElementById("kl-optional-toggle");
-    if (!pill || !body) return;
-
-    if (toggleBtn) {
-      toggleBtn.textContent = showOptionalKlMetrics ? "Optional Metrics: ON" : "Optional Metrics: OFF";
-      toggleBtn.setAttribute("aria-expanded", showOptionalKlMetrics ? "true" : "false");
-    }
-
-    const st = kl.status || "NOT_DETECTED";
-    if (st === "ESCALATION_READY") {
-      pill.className = "pill pill-warn";
-      pill.textContent = "ESCALATION READY";
-    } else if (st === "GAPS_QUEUED") {
-      pill.className = "pill pill-warn";
-      pill.textContent = "GAPS QUEUED";
-    } else if (st === "NOMINAL") {
-      pill.className = "pill pill-lock";
-      pill.textContent = "NOMINAL";
-    } else {
-      pill.className = "pill pill-muted";
-      pill.textContent = "NOT DETECTED";
-    }
-
-    const req = kl.required || {};
-    const opt = kl.optional || {};
-    const drill = req.last_drill;
-    const drillText = drill
-      ? `${drill.passed}/${drill.total} (${drill.score_percent.toFixed(1)}%)`
-      : "Not run yet";
-    const drillColor = !drill ? "#8da2be" : drill.failed === 0 ? "#34d399" : "#f59e0b";
-    const profiles = (req.gemma_profiles || []).length ? req.gemma_profiles.join(", ") : "None detected";
-    const kbText = req.kb_available
-      ? `v${escapeHtml(req.kb_version || "?")} (${req.skill_count} skills / ${req.drill_count} drills)`
-      : "Not found";
-
-    const daemonUnresText = opt.bridge_connected
-      ? `${opt.daemon_unresolved_gaps ?? 0} active / ${opt.daemon_resolved_gaps ?? 0} archived`
-      : "Bridge off (capture snapshot)";
-    const threshText = opt.escalate_threshold != null
-      ? `${opt.escalate_threshold} gaps -> ${escapeHtml(opt.escalate_target || "agent")}`
-      : "Default (3 -> agent)";
-    const daemonEscText = opt.daemon_escalation_active
-      ? `TRIGGERED (${(opt.daemon_escalation_skills || []).join(", ") || "ready"})`
-      : opt.last_gap_escalation_ts
-        ? `Triggered ${fmtTime(opt.last_gap_escalation_ts)}`
-        : "Idle";
-    const handoffText = opt.agent_handoff_ready
-      ? `Ready (${fmtTime(opt.agent_handoff_ts)})`
-      : "Not generated";
-    const cloudPropText = opt.cloud_proposal_ready
-      ? `${opt.cloud_proposal_valid_count} valid / ${opt.cloud_proposal_rejected_count} rejected`
-      : opt.cloud_proposal_error
-        ? `Error: ${opt.cloud_proposal_error}`
-        : "None";
-    const cloudPropColor = opt.cloud_proposal_error ? "#f59e0b" : (opt.cloud_proposal_ready ? "#34d399" : "#e6eef9");
-
-    const recentGaps = opt.recent_gaps || [];
-    const recentHtml = recentGaps.length
-      ? `<div class="kl-recent"><strong>Recent Recorded Gaps (${recentGaps.length}):</strong> ${recentGaps
-          .map((g) => `<span class="kl-gap-chip" title="${escapeHtml(g.source)}">${escapeHtml(g.anomaly_code || g.topic)}</span>`)
-          .join(" ")}</div>`
-      : "";
-
-    const optionalHtml = showOptionalKlMetrics
-      ? `
-        <div class="kl-section-label">
-          <span>Optional Metrics</span>
-          <span class="kl-tag kl-tag-opt">BRIDGE, CONFIG &amp; HANDOFF ARTIFACTS</span>
-        </div>
-        <div class="kl-grid">
-          <div class="bridge-stat">
-            <div class="bridge-stat-k">Daemon Gap Ledger (Root)</div>
-            <div class="bridge-stat-v" style="color:${opt.bridge_connected ? "#e6eef9" : "#8da2be"}">${daemonUnresText}</div>
-          </div>
-          <div class="bridge-stat">
-            <div class="bridge-stat-k">Auto-Escalate Policy</div>
-            <div class="bridge-stat-v">${threshText}</div>
-          </div>
-          <div class="bridge-stat">
-            <div class="bridge-stat-k">Daemon Escalation Packet</div>
-            <div class="bridge-stat-v" style="color:${opt.daemon_escalation_active ? "#f59e0b" : "#34d399"}">${escapeHtml(daemonEscText)}</div>
-          </div>
-          <div class="bridge-stat">
-            <div class="bridge-stat-k">Agent Handoff Packet</div>
-            <div class="bridge-stat-v">${escapeHtml(handoffText)}</div>
-          </div>
-          <div class="bridge-stat">
-            <div class="bridge-stat-k">Cloud Patch Proposal</div>
-            <div class="bridge-stat-v" style="color:${cloudPropColor}" title="${escapeHtml(opt.cloud_proposal_error || cloudPropText)}">${escapeHtml(cloudPropText)}</div>
-          </div>
-        </div>
-        ${recentHtml}
-      `
-      : "";
-
-    body.innerHTML = `
-      <div class="kl-section-label">
-        <span>Required Metrics</span>
-        <span class="kl-tag kl-tag-req">CORE &bull; USER-SPACE</span>
-      </div>
-      <div class="kl-grid">
-        <div class="bridge-stat">
-          <div class="bridge-stat-k">Knowledgebank</div>
-          <div class="bridge-stat-v">${kbText}</div>
-        </div>
-        <div class="bridge-stat">
-          <div class="bridge-stat-k">User / Drill Gaps</div>
-          <div class="bridge-stat-v" style="color:${(req.user_unresolved_gaps || 0) > 0 ? "#f59e0b" : "#34d399"}">${req.user_unresolved_gaps ?? 0} active &bull; ${req.user_resolved_gaps ?? 0} archived</div>
-        </div>
-        <div class="bridge-stat">
-          <div class="bridge-stat-k">Latest Drill Score</div>
-          <div class="bridge-stat-v" style="color:${drillColor}">${escapeHtml(drillText)}</div>
-        </div>
-        <div class="bridge-stat">
-          <div class="bridge-stat-k">Session Gaps Logged</div>
-          <div class="bridge-stat-v">${req.session_gaps_logged ?? 0} events</div>
-        </div>
-        <div class="bridge-stat">
-          <div class="bridge-stat-k">Packaged Gemma Profiles</div>
-          <div class="bridge-stat-v">${escapeHtml(profiles)}</div>
-        </div>
-      </div>
-      ${optionalHtml}
-      <div class="bridge-btn-row" style="margin-top:0.55rem">
-        <button class="ctrl-btn" data-kl-action="inspect-knowledge-gaps" type="button">Inspect Gaps</button>
-        <button class="ctrl-btn btn-primary" data-kl-action="escalate-gaps-agent" type="button">Escalate &rarr; Agent</button>
-        <button class="ctrl-btn" data-kl-action="escalate-gaps-cloud" type="button">Escalate &rarr; Cloud</button>
-        <button class="ctrl-btn" data-kl-action="run-gemma-drills" type="button">Run 24 Drills</button>
-        <button class="ctrl-btn" data-kl-action="rebuild-gemma-models" type="button">Rebuild Gemma</button>
-      </div>
-    `;
-    body.querySelectorAll("[data-kl-action]").forEach((btn) => {
-      btn.addEventListener("click", () => triggerActionById(btn.getAttribute("data-kl-action")));
-    });
   }
 
-  function renderServices(services, ollama) {
-    const wrap = document.getElementById("service-list");
-    wrap.innerHTML = services
-      .map((s) => {
-        const cls = s.active_state === "active" ? "svc-active" : s.active_state === "failed" ? "svc-failed" : "svc-inactive";
-        const pidTxt = s.pid ? ` #${s.pid}` : "";
-        return `
-          <div class="svc-row">
-            <span class="svc-name" title="${s.name} (${s.scope})">${s.name}</span>
-            <span class="svc-state ${cls}">${s.active_state}/${s.sub_state}${pidTxt}</span>
-          </div>`;
-      })
-      .join("");
-
-    const opill = document.getElementById("ollama-pill");
-    if (ollama.reachable) {
-      opill.className = "pill pill-lock";
-      opill.textContent = `Ollama: ${(ollama.installed_models || []).length} models`;
-    } else {
-      opill.className = "pill pill-muted";
-      opill.textContent = "Ollama: Offline";
+  function gaugeColor(pct, gKey) {
+    if (gKey.includes("temp")) {
+      if (pct >= 82) return "#fb7185";
+      if (pct >= 68) return "#f59e0b";
+      return "#22d3ee";
     }
-
-    const mwrap = document.getElementById("ollama-models");
-    const installed = ollama.installed_models || [];
-    const runningNames = new Set((ollama.running_models || []).map((m) => m.name));
-    mwrap.innerHTML = installed
-      .map((m) => {
-        const activeMark = runningNames.has(m.name) ? " ● ACTIVE" : "";
-        return `<span class="model-chip">${m.name} (${m.size_gb}GB${activeMark})</span>`;
-      })
-      .join("");
+    if (pct >= 88) return "#fb7185";
+    if (pct >= 72) return "#f59e0b";
+    if (gKey === "memory" || gKey === "disk") return "#34d399";
+    if (gKey === "vram" || gKey === "gpu") return "#a78bfa";
+    return "#22d3ee";
   }
 
-  function renderProcesses(procs) {
-    const tbody = document.getElementById("proc-tbody");
-    tbody.innerHTML = procs
-      .map(
-        (p) => `
-        <tr>
-          <td>${p.pid}</td>
-          <td title="${p.command}">${p.command}</td>
-          <td>${p.user}</td>
-          <td>${p.cpu_pct.toFixed(1)}%</td>
-          <td>${p.mem_pct.toFixed(1)}%</td>
-        </tr>`
-      )
-      .join("");
+  // ---------- Blueprint Rendering & Live Binding Engine ----------
+  function cloneBp(bp) {
+    return JSON.parse(JSON.stringify(bp));
   }
 
-  function renderBridge(bridge) {
-    const pill = document.getElementById("bridge-status-pill");
-    const body = document.getElementById("bridge-body");
+  function pushUndo() {
+    if (!state.blueprint) return;
+    state.undoStack.push({ blueprint: cloneBp(state.blueprint), meta: { ...state.blueprintMeta } });
+    if (state.undoStack.length > 20) state.undoStack.shift();
+    state.redoStack = [];
+    syncUndoRedoButtons();
+  }
 
-    if (!bridge || !bridge.connected || !bridge.status) {
-      pill.className = "pill pill-muted";
-      pill.textContent = "USER-SPACE MODE";
-      body.innerHTML = `
-        <div class="bridge-note">
-          Sentinel Console is running in <strong>zero-touch user-space mode</strong> (live host metrics, GPU, Ollama, systemd, and real-time <code>journalctl</code> reports require no root privileges).
-          <br><br>
-          To also display root-protected <code>/var/lib/sentinel-healer</code> telemetry (Vault count, SHA-256 Forensic Ledger verification, Pending AI Advice, and API quota), capture an on-demand snapshot or install Sentinel Console's optional read-only local bridge.
-          <div class="bridge-btn-row">
-            <button class="ctrl-btn btn-primary" data-quick-action="deep-snapshot" type="button">Capture Deep Snapshot</button>
-            <button class="ctrl-btn" data-quick-action="install-bridge" type="button">Install Read-Only Bridge</button>
-            <button class="ctrl-btn" data-open-cooldown="1" type="button">AI Cooldown</button>
-          </div>
-        </div>`;
-      body.querySelectorAll("[data-quick-action]").forEach((btn) => {
-        btn.addEventListener("click", () => triggerActionById(btn.getAttribute("data-quick-action")));
-      });
-      body.querySelectorAll("[data-open-cooldown]").forEach((btn) => {
-        btn.addEventListener("click", () => openCooldownModal());
-      });
-      return;
+  function syncUndoRedoButtons() {
+    const u = document.getElementById("genui-undo-btn");
+    const r = document.getElementById("genui-redo-btn");
+    if (u) u.disabled = state.undoStack.length === 0;
+    if (r) r.disabled = state.redoStack.length === 0;
+  }
+
+  function applyBlueprint(bp, meta = {}, recordHistory = true) {
+    if (recordHistory && state.blueprint) {
+      pushUndo();
     }
-
-    pill.className = bridge.stale ? "pill pill-warn" : "pill pill-lock";
-    pill.textContent = bridge.source === "systemd-bridge"
-      ? `LIVE BRIDGE (${Math.round(bridge.age_sec || 0)}s ago)`
-      : `SNAPSHOT (${Math.round(bridge.age_sec || 0)}s ago)`;
-
-    const st = bridge.status;
-    const ledger = st.forensic_ledger || {};
-    const advice = bridge.advice || [];
-    const cdEnabled = Boolean(st.ai_advisor_cooldown_enabled);
-    const cdSecs = Number(st.ai_advisor_cooldown_seconds || 0);
-    const cdText = cdEnabled && cdSecs > 0 ? `Enabled (${fmtDuration(cdSecs)})` : "Disabled (Optional)";
-
-    body.innerHTML = `
-      <div class="bridge-grid">
-        <div class="bridge-stat">
-          <div class="bridge-stat-k">Last Scan Health</div>
-          <div class="bridge-stat-v">${st.last_scan_health || "UNKNOWN"}</div>
-        </div>
-        <div class="bridge-stat">
-          <div class="bridge-stat-k">Forensic Ledger</div>
-          <div class="bridge-stat-v" style="color:${ledger.valid ? "#34d399" : "#fb7185"}">${ledger.valid ? "VERIFIED" : "CHECK"} (${ledger.entries ?? 0})</div>
-        </div>
-        <div class="bridge-stat">
-          <div class="bridge-stat-k">Golden-Master Vault</div>
-          <div class="bridge-stat-v">${st.vault_snapshot_count ?? 0} snapshots</div>
-        </div>
-        <div class="bridge-stat">
-          <div class="bridge-stat-k">Pending AI Advice</div>
-          <div class="bridge-stat-v" style="color:${(st.pending_advice_count || 0) > 0 ? "#f59e0b" : "#34d399"}">${st.pending_advice_count ?? 0} items</div>
-        </div>
-        <div class="bridge-stat">
-          <div class="bridge-stat-k">Local Ollama Today</div>
-          <div class="bridge-stat-v">${st.local_ollama_calls || "0 ($0.00)"}</div>
-        </div>
-        <div class="bridge-stat">
-          <div class="bridge-stat-k">Cloud Fallback Quota</div>
-          <div class="bridge-stat-v">${st.cloud_fallback_calls || "0 / 10"}</div>
-        </div>
-        <div class="bridge-stat">
-          <div class="bridge-stat-k">AI Advisor Cooldown</div>
-          <div class="bridge-stat-v" style="color:${cdEnabled && cdSecs > 0 ? "#f59e0b" : "#34d399"}">${cdText}</div>
-        </div>
-      </div>
-      ${advice.length ? `<div class="bridge-note" style="margin-top:0.55rem"><strong>Pending AI Advice (${advice.length}):</strong><br>${advice.slice(0, 3).map((a) => `#${a.index || "?"} [${a.severity || "info"}] ${a.root_cause || a.summary || "Review via terminal"}`).join("<br>")}</div>` : ""}
-      <div class="bridge-btn-row">
-        <button class="ctrl-btn" data-quick-action="deep-snapshot" type="button">Refresh Snapshot</button>
-        <button class="ctrl-btn" data-open-cooldown="1" type="button">Configure AI Cooldown</button>
-      </div>
-    `;
-    body.querySelectorAll("[data-quick-action]").forEach((btn) => {
-      btn.addEventListener("click", () => triggerActionById(btn.getAttribute("data-quick-action")));
-    });
-    body.querySelectorAll("[data-open-cooldown]").forEach((btn) => {
-      btn.addEventListener("click", () => openCooldownModal());
-    });
-  }
-
-  // ---------- Running Activity Feed ----------
-  const TAG_BADGE_SPEC = [
-    ["escalation", "ESCALATION", "ev-tag-escalation"],
-    ["gemini", "GEMINI", "ev-tag-gemini"],
-    ["gemma", "GEMMA", "ev-tag-gemma"],
-    ["ollama", "OLLAMA", "ev-tag-ollama"],
-    ["knowledge_gap", "GAP", "ev-tag-gap"],
-    ["edr", "EDR", "ev-tag-edr"],
-    ["usb", "USB", "ev-tag-usb"],
-    ["malware", "CLAMAV", "ev-tag-malware"],
-    ["remediation", "REMEDIATION", "ev-tag-remediation"],
-    ["vault_ledger", "VAULT", "ev-tag-vault"],
-    ["network", "NET", "ev-tag-net"],
-    ["alerting", "ALERTING", "ev-tag-gap"],
-  ];
-
-  function getEventFilters() {
-    return {
-      source: document.getElementById("filter-source")?.value || "all",
-      category: document.getElementById("filter-category")?.value || "all",
-      severity: document.getElementById("filter-severity")?.value || "all",
-      windowSec: document.getElementById("filter-window")?.value || "all",
-      search: (document.getElementById("filter-search")?.value || "").trim(),
+    state.blueprint = cloneBp(bp);
+    state.blueprintMeta = {
+      source: meta.source || "ollama",
+      model: meta.model || "",
+      elapsed_ms: meta.elapsed_ms || 0,
+      prompt: meta.prompt || "",
+      thinking_preview: meta.thinking_preview || "",
     };
-  }
 
-  function hasActiveEventFilters(f) {
-    return (
-      f.source !== "all" ||
-      f.category !== "all" ||
-      f.severity !== "all" ||
-      f.windowSec !== "all" ||
-      f.search.length > 0
-    );
-  }
+    document.body.dataset.accent = state.blueprint.accent || "cyan";
+    document.body.dataset.density = state.blueprint.density || "comfortable";
 
-  function buildEventsApiUrl(limit = 250) {
-    const f = getEventFilters();
-    const params = new URLSearchParams();
-    params.set("limit", String(limit));
-    if (f.source !== "all") params.set("source", f.source);
-    if (f.category !== "all") params.set("category", f.category);
-    if (f.severity !== "all") params.set("severity", f.severity);
-    if (f.windowSec !== "all") params.set("since_sec", f.windowSec);
-    if (f.search) params.set("q", f.search);
-    return `/api/v1/events?${params.toString()}`;
-  }
+    // Update studio status strip
+    const titleEl = document.getElementById("genui-active-title");
+    const ratEl = document.getElementById("genui-active-rationale");
+    const pillEl = document.getElementById("genui-meta-pill");
+    const follEl = document.getElementById("genui-followups");
 
-  function eventTagsFor(e) {
-    const det = e?.details && typeof e.details === "object" ? e.details : {};
-    if (Array.isArray(det.tags) && det.tags.length) {
-      return det.tags.map((t) => String(t).toLowerCase());
-    }
-    const text = `${e?.title || ""} ${e?.message || ""} ${det.action_id || ""}`.toLowerCase();
-    const cat = String(e?.category || "").toLowerCase();
-    const src = String(e?.source || "").toLowerCase();
-    const tags = [];
-    const add = (t) => {
-      if (!tags.includes(t)) tags.push(t);
-    };
-    if (
-      det.gap_escalation ||
-      det.agent_escalation ||
-      det.escalation_requested ||
-      cat === "escalation" ||
-      text.includes("[knowledge gap escalation]") ||
-      text.includes("auto-escalat") ||
-      text.includes("cloud escalation") ||
-      text.includes("escalate gaps") ||
-      text.includes("escalate-gaps") ||
-      text.includes("escalate advice") ||
-      text.includes("escalate-advice") ||
-      text.includes("agent handoff") ||
-      text.includes("handoff packet") ||
-      /\"?escalate_to_cloud\"?\s*[:=]\s*true\b/i.test(text)
-    ) {
-      add("escalation");
-    }
-    if (
-      det.ai_engine === "gemini" ||
-      text.includes("gemini") ||
-      text.includes("cloud fallback (gemini)") ||
-      text.includes("cloud escalation") ||
-      (text.includes("daily cloud cap") && text.includes("reached")) ||
-      text.includes("escalate-gaps-cloud") ||
-      text.includes("escalate gaps -> cloud") ||
-      text.includes("--escalate cloud") ||
-      text.includes("cloud_skill_patch") ||
-      text.includes("escalate-advice")
-    ) {
-      add("gemini");
-    }
-    if (
-      det.ai_engine === "gemma" ||
-      text.includes("gemma") ||
-      text.includes("run-gemma-drills") ||
-      text.includes("rebuild-gemma-models")
-    ) {
-      add("gemma");
-    }
-    if (src === "ollama" || cat === "ollama" || text.includes("ollama")) {
-      add("ollama");
-    }
-    if (cat === "ai_advisor" || cat === "escalation" || text.includes("ai advisor") || text.includes("pending_advice") || text.includes("ai cooldown")) {
-      add("ai_advisor");
-    }
-    if (
-      cat === "knowledge_gap" ||
-      det.knowledge_gap ||
-      det.gap_escalation ||
-      text.includes("knowledge gap") ||
-      text.includes("knowledge_gap") ||
-      text.includes("knowledgebank") ||
-      text.includes("from_gaps") ||
-      text.includes("escalate gaps") ||
-      text.includes("escalate-gaps") ||
-      text.includes("gemma drill") ||
-      text.includes("run-gemma-drills")
-    ) {
-      add("knowledge_gap");
-    }
-    if (cat !== "scan" && (cat === "edr" || det.edr_event || text.includes("kernel edr") || text.includes("edr_") || text.includes("auditd") || text.includes("inotify"))) {
-      add("edr");
-    }
-    if (cat === "anomaly" || det.anomalies || text.includes("[anomaly ")) {
-      add("anomaly");
-    }
-    if (cat === "remediation" || text.includes("remediat") || text.includes("quarantin") || text.includes("rollback") || text.includes("blocked unsafe") || text.includes("autonomously applied config rule")) {
-      add("remediation");
-    }
-    if (src === "website-sentinel" || cat === "website" || text.includes("website-sentinel") || text.includes("website sentinel")) {
-      add("website");
-    }
-    if (text.includes("usbguard") || text.includes("unauthorized peripheral") || text.includes("allowed_usb_ids")) {
-      add("usb");
-    }
-    if (cat !== "scan" && (text.includes("ufw") || text.includes("iptables") || text.includes("listening_port") || text.includes("listening port") || text.includes("network share") || text.includes("firewall"))) {
-      add("network");
-    }
-    if (text.includes("clamav") || text.includes("clamd") || text.includes("freshclam") || text.includes("malware") || text.includes("rootkit")) {
-      add("malware");
-    }
-    if (cat === "vault_ledger" || text.includes("vault") || text.includes("forensic ledger") || text.includes("forensic_ledger") || text.includes("verify-ledger") || text.includes("sha-256 file baseline")) {
-      add("vault_ledger");
-    }
-    if (cat === "alerting" || text.includes("off-box") || text.includes("telegram") || text.includes("webhook") || text.includes("ntfy") || text.includes("syslog") || text.includes("test-alert")) {
-      add("alerting");
-    }
-    if (cat === "scan") {
-      add("scan");
-    }
-    if (cat === "daemon" || cat === "monitoring" || text.includes("game mode") || text.includes("loaded configuration") || text.includes("enforcement mode active")) {
-      add("lifecycle");
-    }
-    if (src === "actions" || cat === "operator") {
-      add("operator");
-    }
-    return tags;
-  }
-
-  function eventMatchesFilters(e, f) {
-    const tags = new Set(eventTagsFor(e));
-    const src = String(e.source || "").toLowerCase();
-    const cat = String(e.category || "").toLowerCase();
-    const sev = String(e.severity || "").toLowerCase();
-
-    if (f.source !== "all") {
-      if (f.source === "agent-escalations") {
-        if (!tags.has("escalation")) return false;
-      } else if (f.source === "gemini") {
-        if (!tags.has("gemini")) return false;
-      } else if (f.source === "gemma") {
-        if (!tags.has("gemma")) return false;
-      } else if (f.source === "ollama") {
-        if (src !== "ollama" && !tags.has("ollama")) return false;
-      } else if (f.source === "ai-advisor") {
-        if (
-          !tags.has("ai_advisor") &&
-          !tags.has("escalation") &&
-          !tags.has("gemini") &&
-          !tags.has("gemma") &&
-          !tags.has("ollama") &&
-          !tags.has("knowledge_gap")
-        ) {
-          return false;
-        }
-      } else if (f.source === "knowledge-gap") {
-        if (!tags.has("knowledge_gap")) return false;
-      } else if (src !== f.source) {
-        return false;
+    if (titleEl) titleEl.textContent = state.blueprint.title || "FritShield Generative HUD";
+    if (ratEl) ratEl.textContent = state.blueprint.rationale || state.blueprint.subtitle || "";
+    if (pillEl) {
+      const wc = (state.blueprint.widgets || []).length;
+      if (state.blueprintMeta.source === "ollama") {
+        pillEl.className = "pill pill-genui";
+        pillEl.textContent = `${state.blueprintMeta.model} • ${state.blueprintMeta.elapsed_ms}ms • ${wc} WIDGETS`;
+      } else if (state.blueprintMeta.source === "workspace") {
+        pillEl.className = "pill pill-live";
+        pillEl.textContent = `SAVED VIEW • ${wc} WIDGETS`;
+      } else if (state.blueprintMeta.source === "edited") {
+        pillEl.className = "pill pill-warn";
+        pillEl.textContent = `CUSTOM BLUEPRINT • ${wc} WIDGETS`;
+      } else {
+        pillEl.className = "pill pill-muted";
+        pillEl.textContent = `PRESET • ${wc} LIVE WIDGETS`;
       }
     }
-
-    if (f.category !== "all") {
-      if (f.category === "ollama_engine") {
-        if (src !== "ollama" && !tags.has("ollama")) return false;
-      } else if (f.category === "issues") {
-        if (sev !== "warn" && sev !== "alert" && cat !== "error" && cat !== "warning") return false;
-      } else if (!tags.has(f.category) && cat !== f.category) {
-        return false;
-      }
-    }
-
-    if (f.severity !== "all") {
-      if (f.severity === "warn_alert") {
-        if (sev !== "warn" && sev !== "alert") return false;
-      } else if (f.severity === "non_ok") {
-        if (sev === "ok") return false;
-      } else if (sev !== f.severity) {
-        return false;
-      }
-    }
-
-    if (f.windowSec !== "all") {
-      const win = Number(f.windowSec);
-      if (Number.isFinite(win) && win > 0) {
-        const cutoff = Date.now() / 1000 - win;
-        if ((e.ts || 0) < cutoff) return false;
-      }
-    }
-
-    if (f.search) {
-      const q = f.search.toLowerCase();
-      const hay = `${e.title || ""} ${e.message || ""} ${e.category || ""} ${e.source || ""} ${Array.from(tags).join(" ")}`.toLowerCase();
-      if (!hay.includes(q)) return false;
-    }
-
-    return true;
-  }
-
-  function renderEventTags(tags) {
-    const tagSet = new Set(tags);
-    const chips = [];
-    for (const [key, label, cls] of TAG_BADGE_SPEC) {
-      if (tagSet.has(key)) {
-        chips.push(`<span class="ev-tag ${cls}">${label}</span>`);
-        if (chips.length >= 3) break;
-      }
-    }
-    return chips.length ? `<span class="ev-tags">${chips.join("")}</span>` : "";
-  }
-
-  function syncFilterIndicators(f, matchCount) {
-    const active = hasActiveEventFilters(f);
-    const countEl = document.getElementById("feed-count");
-    if (countEl) {
-      countEl.className = active ? "pill pill-live" : "pill pill-muted";
-      countEl.textContent = active
-        ? `${matchCount} match${matchCount === 1 ? "" : "es"}`
-        : `${matchCount} event${matchCount === 1 ? "" : "s"}`;
-    }
-    const resetBtn = document.getElementById("filter-reset");
-    if (resetBtn) {
-      resetBtn.classList.toggle("hidden", !active);
-    }
-    const mark = (id, isSet) => {
-      const el = document.getElementById(id);
-      if (el) el.classList.toggle("is-filtered", Boolean(isSet));
-    };
-    mark("filter-source", f.source !== "all");
-    mark("filter-category", f.category !== "all");
-    mark("filter-severity", f.severity !== "all");
-    mark("filter-window", f.windowSec !== "all");
-    mark("filter-search", f.search.length > 0);
-  }
-
-  async function loadFilteredEvents() {
-    const reqSeq = ++state.eventsRequestSeq;
-    try {
-      const data = await apiGet(buildEventsApiUrl(250));
-      if (reqSeq !== state.eventsRequestSeq) return;
-      state.events = data.events || [];
-      renderEvents();
-    } catch (err) {
-      console.error("Filtered events load error:", err);
-    }
-  }
-
-  function renderEvents() {
-    const f = getEventFilters();
-    const filtered = state.events.filter((e) => eventMatchesFilters(e, f));
-    syncFilterIndicators(f, filtered.length);
-
-    const container = document.getElementById("event-feed");
-    if (!filtered.length) {
-      container.innerHTML = hasActiveEventFilters(f)
-        ? '<div class="empty-state">No matching report entries for the active filter selection. Click &ldquo;Reset Filters&rdquo; or broaden the time window.</div>'
-        : '<div class="empty-state">No report entries captured yet.</div>';
-      return;
-    }
-
-    container.innerHTML = filtered
-      .slice(0, 250)
-      .map((e) => {
-        const sev = ["ok", "info", "warn", "alert"].includes(e.severity) ? e.severity : "info";
-        const tagHtml = renderEventTags(eventTagsFor(e));
-        return `
-          <div class="event-row sev-${sev}">
-            <span class="ev-time">${fmtTime(e.ts)}</span>
-            <span class="ev-sev ${sev}">${sev}</span>
-            <span class="ev-src" title="${escapeHtml(e.source)}">${escapeHtml(e.source)}</span>
-            <div class="ev-body">
-              ${tagHtml}<span class="ev-title">${escapeHtml(e.title)}</span>
-              <span class="ev-msg">${escapeHtml(e.message)}</span>
-            </div>
-          </div>`;
-      })
-      .join("");
-  }
-
-  function escapeHtml(str) {
-    return String(str || "")
-      .replace(/&/g, "&amp;")
-      .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;");
-  }
-
-  // ---------- Command Deck & Terminal Launcher ----------
-  function renderActions() {
-    const deck = document.getElementById("action-deck");
-    const groups = new Map();
-    state.actions.forEach((a) => {
-      if (!groups.has(a.category)) groups.set(a.category, []);
-      groups.get(a.category).push(a);
-    });
-
-    deck.innerHTML = "";
-    groups.forEach((items, cat) => {
-      const section = document.createElement("div");
-      section.innerHTML = `<h3 class="action-cat-title">${escapeHtml(cat)}</h3><div class="action-grid"></div>`;
-      const grid = section.querySelector(".action-grid");
-
-      if (cat === "Operations") {
-        const monBtn = document.createElement("button");
-        monBtn.type = "button";
-        monBtn.className = "action-btn needs-confirm";
-        monBtn.id = "monitor-deck-btn";
-        monBtn.innerHTML = `
-          <div class="action-btn-top">
-            <span class="action-badge" id="monitor-deck-badge">GAME MODE</span>
-            <span class="action-root">pkexec</span>
-          </div>
-          <div class="action-label" id="monitor-deck-label">Pause / Resume Sentinel</div>
-          <div class="action-desc" id="monitor-deck-desc">Pause Sentinel Healer, Website Sentinel &amp; Ollama while gaming and resume anytime.</div>
-        `;
-        monBtn.addEventListener("click", () => openMonitorModal());
-        grid.appendChild(monBtn);
-      }
-
-      if (cat === "AI & Agents") {
-        const cdBtn = document.createElement("button");
-        cdBtn.type = "button";
-        cdBtn.className = "action-btn needs-confirm";
-        cdBtn.id = "cooldown-deck-btn";
-        cdBtn.innerHTML = `
-          <div class="action-btn-top">
-            <span class="action-badge">COOLDOWN</span>
-            <span class="action-root">pkexec</span>
-          </div>
-          <div class="action-label">AI Advisor Cooldown</div>
-          <div class="action-desc" id="cooldown-deck-desc">Toggle per-anomaly AI cooldown ON/OFF and set custom duration.</div>
-        `;
-        cdBtn.addEventListener("click", () => openCooldownModal());
-        grid.appendChild(cdBtn);
-      }
-
-      items.forEach((a) => {
+    if (follEl) {
+      follEl.innerHTML = "";
+      (state.blueprint.suggested_followups || []).slice(0, 3).forEach((fp) => {
         const btn = document.createElement("button");
         btn.type = "button";
-        btn.className = `action-btn${a.confirm ? " needs-confirm" : ""}`;
-        btn.title = a.command;
-        btn.innerHTML = `
-          <div class="action-btn-top">
-            <span class="action-badge">${escapeHtml(a.badge || "RUN")}</span>
-            <span class="action-root">${a.requires_root ? "pkexec" : "user"}</span>
-          </div>
-          <div class="action-label">${escapeHtml(a.label)}</div>
-          <div class="action-desc">${escapeHtml(a.description)}</div>
-        `;
-        btn.addEventListener("click", () => handleActionClick(a));
-        grid.appendChild(btn);
-      });
-      deck.appendChild(section);
-    });
-    renderCooldownStatus(state.aiCooldown);
-    renderMonitoringStatus(state.monitoring);
-  }
-
-  // ---------- Pause / Resume Sentinel Monitoring (Game Mode) ----------
-  function renderMonitoringStatus(mon) {
-    if (!mon || typeof mon !== "object") return;
-    state.monitoring = { ...state.monitoring, ...mon };
-
-    const isPaused = Boolean(state.monitoring.paused);
-    const status = state.monitoring.status || (isPaused ? "paused" : "active");
-    const pausedUnits = state.monitoring.paused_units || [];
-    const stoppedUnits = state.monitoring.stopped_units || [];
-
-    const topBtn = document.getElementById("monitor-toggle-btn");
-    if (topBtn) {
-      topBtn.classList.remove("is-active", "is-partial", "is-paused");
-      if (isPaused) {
-        topBtn.textContent = "\u25b6 Resume Sentinel";
-        topBtn.classList.add("is-paused");
-      } else if (status === "partial") {
-        topBtn.textContent = "\u23f8 Pause / Resume";
-        topBtn.classList.add("is-partial");
-      } else {
-        topBtn.textContent = "\u23f8 Pause Sentinel";
-        topBtn.classList.add("is-active");
-      }
-    }
-
-    const banner = document.getElementById("paused-banner");
-    const bannerDetail = document.getElementById("paused-banner-detail");
-    if (banner && bannerDetail) {
-      if (isPaused) {
-        banner.classList.remove("hidden");
-        const list = (pausedUnits.length ? pausedUnits : stoppedUnits).join(", ") || "monitoring services";
-        const ago = state.monitoring.paused_at
-          ? ` (paused ${fmtDuration(Math.max(0, Date.now() / 1000 - state.monitoring.paused_at))} ago)`
-          : "";
-        bannerDetail.textContent = `Stopped: ${list}${ago}`;
-      } else {
-        banner.classList.add("hidden");
-      }
-    }
-
-    const deckLabel = document.getElementById("monitor-deck-label");
-    const deckDesc = document.getElementById("monitor-deck-desc");
-    const deckBadge = document.getElementById("monitor-deck-badge");
-    if (deckLabel && deckDesc && deckBadge) {
-      if (isPaused) {
-        deckBadge.textContent = "PAUSED";
-        deckLabel.textContent = "Resume Sentinel Protection";
-        deckDesc.textContent = `Game Mode is ON (${(pausedUnits.length ? pausedUnits : stoppedUnits).join(", ")} stopped). Click to resume.`;
-      } else if (status === "partial") {
-        deckBadge.textContent = "PARTIAL";
-        deckLabel.textContent = "Pause / Resume Sentinel";
-        deckDesc.textContent = `Some services stopped (${stoppedUnits.join(", ")}). Click to pause or resume.`;
-      } else {
-        deckBadge.textContent = "GAME MODE";
-        deckLabel.textContent = "Pause Sentinel (Game Mode)";
-        deckDesc.textContent = "Pause Sentinel Healer, Website Sentinel & Ollama while gaming and resume anytime.";
-      }
-    }
-
-    // Update live unit badges inside modal
-    const units = state.monitoring.units || {};
-    ["healer", "website", "ollama", "clamav"].forEach((key) => {
-      const tag = document.getElementById(`unit-badge-${key}`);
-      if (!tag) return;
-      const u = units[key];
-      if (!u) {
-        tag.className = "unit-state-tag";
-        tag.textContent = "--";
-      } else if (!u.installed) {
-        tag.className = "unit-state-tag";
-        tag.textContent = "not installed";
-      } else if (u.active) {
-        tag.className = "unit-state-tag active";
-        tag.textContent = "active";
-      } else {
-        tag.className = "unit-state-tag stopped";
-        tag.textContent = "stopped";
-      }
-    });
-  }
-
-  function getMonitorModalSelection() {
-    return {
-      healer: Boolean(document.getElementById("monitor-opt-healer")?.checked),
-      website: Boolean(document.getElementById("monitor-opt-website")?.checked),
-      ollama: Boolean(document.getElementById("monitor-opt-ollama")?.checked),
-      clamav: Boolean(document.getElementById("monitor-opt-clamav")?.checked),
-    };
-  }
-
-  function setMonitorModalMode(mode) {
-    state.monitorModalMode = mode === "resume" ? "resume" : "pause";
-    const isResume = state.monitorModalMode === "resume";
-
-    document.getElementById("monitor-tab-pause").classList.toggle("active", !isResume);
-    document.getElementById("monitor-tab-resume").classList.toggle("active", isResume);
-    document.getElementById("monitor-modal-title").textContent = isResume
-      ? "Resume Sentinel Monitoring"
-      : "Pause Sentinel (Game Mode)";
-    document.getElementById("monitor-modal-desc").textContent = isResume
-      ? "Restart your Sentinel Stack monitors and local Ollama engine to restore full protection."
-      : "Temporarily pause Sentinel Stack background monitoring and unload local Gemma (Ollama) to free CPU, RAM, and GPU VRAM while gaming. Resume everything anytime with one click.";
-
-    const units = state.monitoring.units || {};
-    const pausedSet = new Set([...(state.monitoring.paused_units || []), ...(state.monitoring.stopped_units || [])]);
-    if (isResume) {
-      const anyKnownStopped = pausedSet.size > 0;
-      document.getElementById("monitor-opt-healer").checked = anyKnownStopped
-        ? pausedSet.has("sentinel-healer.service") || !units.healer?.active
-        : true;
-      document.getElementById("monitor-opt-website").checked = anyKnownStopped
-        ? pausedSet.has("website-sentinel.timer") || !units.website?.active
-        : true;
-      document.getElementById("monitor-opt-ollama").checked = anyKnownStopped
-        ? pausedSet.has("ollama.service") || !units.ollama?.active
-        : true;
-      document.getElementById("monitor-opt-clamav").checked =
-        pausedSet.has("clamav-daemon.service") || (units.clamav?.installed && !units.clamav?.active);
-    } else {
-      document.getElementById("monitor-opt-healer").checked = true;
-      document.getElementById("monitor-opt-website").checked = true;
-      document.getElementById("monitor-opt-ollama").checked = true;
-      document.getElementById("monitor-opt-clamav").checked = false;
-    }
-
-    const applyBtn = document.getElementById("monitor-apply-btn");
-    applyBtn.disabled = false;
-    applyBtn.className = isResume ? "ctrl-btn btn-resume" : "ctrl-btn btn-pause-action";
-    applyBtn.textContent = isResume ? "Resume Sentinel \u2192" : "Pause Sentinel \u2192";
-
-    refreshMonitorModalPreview();
-  }
-
-  function refreshMonitorModalPreview() {
-    const mode = state.monitorModalMode;
-    const sel = getMonitorModalSelection();
-    const sysUnits = [];
-    if (sel.healer) sysUnits.push("sentinel-healer.service");
-    if (sel.ollama) sysUnits.push("ollama.service");
-    if (sel.clamav) sysUnits.push("clamav-daemon.service");
-
-    const helperPath = state.monitoring.helper_path || "bridge/sentinel_pause_ctl.py";
-    const parts = [];
-    if (sysUnits.length) {
-      parts.push(`pkexec /usr/bin/python3 ${helperPath} --action ${mode} --units ${sysUnits.join(",")}`);
-    }
-    if (sel.website) {
-      parts.push(
-        mode === "pause"
-          ? "systemctl --user stop website-sentinel.timer website-sentinel.service"
-          : "systemctl --user start website-sentinel.timer"
-      );
-    }
-
-    const lbl = document.getElementById("monitor-cmd-label");
-    const cmdEl = document.getElementById("monitor-cmd-preview");
-    if (!parts.length) {
-      lbl.textContent = "Select at least one service above";
-      cmdEl.textContent = "(no services selected)";
-    } else if (sysUnits.length) {
-      lbl.textContent = "Exact System Control Command (single pkexec prompt)";
-      cmdEl.textContent = parts.join(" && ");
-    } else {
-      lbl.textContent = "User-Space Command (no root password required)";
-      cmdEl.textContent = parts.join(" && ");
-    }
-  }
-
-  function openMonitorModal(forcedMode = null) {
-    const mon = state.monitoring || {};
-    const livePill = document.getElementById("monitor-live-pill");
-    if (mon.paused) {
-      livePill.className = "pill pill-warn";
-      livePill.textContent = "LIVE: PAUSED (GAME MODE)";
-    } else if (mon.status === "partial") {
-      livePill.className = "pill pill-warn";
-      livePill.textContent = "LIVE: PARTIAL";
-    } else {
-      livePill.className = "pill pill-lock";
-      livePill.textContent = "LIVE: ACTIVE";
-    }
-
-    renderMonitoringStatus(mon);
-    const defaultMode = forcedMode || (mon.paused ? "resume" : "pause");
-    setMonitorModalMode(defaultMode);
-    document.getElementById("monitor-modal").classList.remove("hidden");
-  }
-
-  function closeMonitorModal() {
-    document.getElementById("monitor-modal").classList.add("hidden");
-  }
-
-  async function applyMonitorMode(overrideMode = null, overrideSelection = null, triggerBtn = null) {
-    const mode = overrideMode || state.monitorModalMode;
-    const sel = overrideSelection || getMonitorModalSelection();
-    if (!overrideSelection && !sel.healer && !sel.website && !sel.ollama && !sel.clamav) {
-      toast("Select at least one service to pause or resume.", true);
-      return;
-    }
-
-    const btn = triggerBtn || document.getElementById("monitor-apply-btn");
-    const origText = btn ? btn.textContent : "";
-    if (btn) {
-      btn.disabled = true;
-      btn.textContent = mode === "pause" ? "Pausing (check pkexec prompt)..." : "Resuming (check pkexec prompt)...";
-    }
-    try {
-      const endpoint = mode === "pause" ? "/api/v1/monitoring/pause" : "/api/v1/monitoring/resume";
-      const payload = overrideSelection === "auto" ? {} : sel;
-      const res = await apiPost(endpoint, payload);
-      if (res.monitoring) {
-        renderMonitoringStatus(res.monitoring);
-      }
-      closeMonitorModal();
-      const count = (res.system_units || []).length + (res.user_units || []).length;
-      if (mode === "pause") {
-        toast(`Game Mode ON — paused ${count} service(s). Click Resume Sentinel when done playing.`);
-      } else {
-        toast(`Sentinel Monitoring resumed (${count} service(s) started).`);
-      }
-    } catch (err) {
-      toast(`Monitoring ${mode} failed: ${err.message}`, true);
-    } finally {
-      if (btn) {
-        btn.disabled = false;
-        btn.textContent = origText;
-      }
-    }
-  }
-
-  // ---------- AI Advisor Cooldown Modal ----------
-  function renderCooldownStatus(cd) {
-    if (!cd || typeof cd !== "object") return;
-    state.aiCooldown = { ...state.aiCooldown, ...cd };
-    const btn = document.getElementById("cooldown-btn");
-    const deckDesc = document.getElementById("cooldown-deck-desc");
-    const known = Boolean(state.aiCooldown.known);
-    const enabled = Boolean(state.aiCooldown.enabled);
-    const secs = Number(state.aiCooldown.seconds || 0);
-
-    if (btn) {
-      btn.classList.remove("is-on", "is-off");
-      if (!known) {
-        btn.textContent = "AI Cooldown: --";
-      } else if (enabled && secs > 0) {
-        btn.textContent = `AI Cooldown: ON (${fmtDuration(secs)})`;
-        btn.classList.add("is-on");
-      } else {
-        btn.textContent = "AI Cooldown: OFF";
-        btn.classList.add("is-off");
-      }
-    }
-    if (deckDesc) {
-      if (!known) {
-        deckDesc.textContent = "Toggle per-anomaly AI cooldown ON/OFF and set custom duration.";
-      } else if (enabled && secs > 0) {
-        deckDesc.textContent = `Currently ON (${fmtDuration(secs)}). Click to disable or change duration.`;
-      } else {
-        deckDesc.textContent = "Currently OFF (local AI always responsive). Click to enable or set time.";
-      }
-    }
-  }
-
-  function unitMultiplier(unit) {
-    if (unit === "hours") return 3600;
-    if (unit === "minutes") return 60;
-    return 1;
-  }
-
-  function getCooldownModalSeconds() {
-    const valEl = document.getElementById("cooldown-duration-val");
-    const unitEl = document.getElementById("cooldown-duration-unit");
-    const rawVal = Number(valEl?.value ?? 0);
-    if (!Number.isFinite(rawVal) || rawVal < 0) return 0;
-    return Math.round(rawVal * unitMultiplier(unitEl?.value || "seconds"));
-  }
-
-  function setCooldownModalDurationFromSeconds(totalSecs) {
-    const valEl = document.getElementById("cooldown-duration-val");
-    const unitEl = document.getElementById("cooldown-duration-unit");
-    const secs = Math.max(0, Math.round(Number(totalSecs) || 0));
-    if (secs > 0 && secs % 3600 === 0) {
-      unitEl.value = "hours";
-      valEl.value = String(secs / 3600);
-    } else if (secs > 0 && secs % 60 === 0) {
-      unitEl.value = "minutes";
-      valEl.value = String(secs / 60);
-    } else {
-      unitEl.value = "seconds";
-      valEl.value = String(secs);
-    }
-  }
-
-  function refreshCooldownModalPreview() {
-    const enabled = Boolean(document.getElementById("cooldown-enabled-input").checked);
-    const secs = getCooldownModalSeconds();
-    const timeBox = document.getElementById("cooldown-time-box");
-    const calcEl = document.getElementById("cooldown-calc-label");
-    const cmdEl = document.getElementById("cooldown-cmd-preview");
-
-    timeBox.classList.toggle("dimmed", !enabled);
-    if (secs > 604800) {
-      calcEl.textContent = `Max is 604,800s (7d)`;
-      calcEl.style.color = "#fb7185";
-    } else {
-      calcEl.textContent = `= ${secs.toLocaleString()}s (${fmtDuration(secs)})`;
-      calcEl.style.color = "#22d3ee";
-    }
-
-    document.querySelectorAll(".preset-chip").forEach((chip) => {
-      const chipSecs = Number(chip.getAttribute("data-seconds") || 0);
-      chip.classList.toggle("active", chipSecs === secs);
-    });
-
-    const helperPath = state.aiCooldown.helper_path || "bridge/sentinel_cooldown_ctl.py";
-    cmdEl.textContent = `pkexec /usr/bin/python3 ${helperPath} --enabled ${enabled ? "true" : "false"} --seconds ${secs}`;
-  }
-
-  function openCooldownModal() {
-    const cd = state.aiCooldown || {};
-    const livePill = document.getElementById("cooldown-live-pill");
-    const enabledInput = document.getElementById("cooldown-enabled-input");
-    const isEnabled = Boolean(cd.enabled && (cd.seconds || 0) > 0);
-
-    if (!cd.known) {
-      livePill.className = "pill pill-muted";
-      livePill.textContent = "STATE UNKNOWN";
-    } else if (isEnabled) {
-      livePill.className = "pill pill-warn";
-      livePill.textContent = `LIVE: ON (${fmtDuration(cd.seconds)})`;
-    } else {
-      livePill.className = "pill pill-lock";
-      livePill.textContent = "LIVE: OFF";
-    }
-
-    enabledInput.checked = isEnabled;
-    const initialSecs = cd.seconds && cd.seconds > 0 ? cd.seconds : 21600;
-    setCooldownModalDurationFromSeconds(initialSecs);
-    refreshCooldownModalPreview();
-
-    const applyBtn = document.getElementById("cooldown-apply-btn");
-    applyBtn.disabled = false;
-    applyBtn.textContent = "Apply & Restart Healer \u2192";
-
-    document.getElementById("cooldown-modal").classList.remove("hidden");
-  }
-
-  function closeCooldownModal() {
-    document.getElementById("cooldown-modal").classList.add("hidden");
-  }
-
-  async function applyCooldownSettings() {
-    const enabled = Boolean(document.getElementById("cooldown-enabled-input").checked);
-    const secs = getCooldownModalSeconds();
-    if (secs < 0 || secs > 604800) {
-      toast("Cooldown duration must be between 0 seconds and 7 days (604,800s).", true);
-      return;
-    }
-    if (enabled && secs === 0) {
-      toast("Set a duration greater than 0s when enabling cooldown, or toggle cooldown OFF.", true);
-      return;
-    }
-
-    const applyBtn = document.getElementById("cooldown-apply-btn");
-    applyBtn.disabled = true;
-    applyBtn.textContent = "Applying (check pkexec prompt)...";
-    try {
-      const res = await apiPost("/api/v1/ai-advisor/cooldown", {
-        enabled,
-        seconds: secs,
-      });
-      if (res.ai_cooldown) {
-        renderCooldownStatus(res.ai_cooldown);
-      } else {
-        renderCooldownStatus({
-          known: true,
-          enabled: Boolean(res.effective_cooldown_enabled),
-          seconds: Number(res.effective_cooldown_seconds || 0),
-          source: "console-update",
+        btn.className = "followup-chip";
+        btn.textContent = `✦ ${fp}`;
+        btn.title = "Click to refine the HUD with Ollama using this prompt";
+        btn.addEventListener("click", () => {
+          setMode("refine");
+          document.getElementById("genui-prompt").value = fp;
+          triggerGenerate(false);
         });
-      }
-      closeCooldownModal();
-      const summary = enabled ? `ON (${fmtDuration(secs)})` : "OFF";
-      toast(`AI Advisor cooldown set to ${summary} and sentinel-healer restarted.`);
-    } catch (err) {
-      toast(`Cooldown update failed: ${err.message}`, true);
-      applyBtn.disabled = false;
-      applyBtn.textContent = "Apply & Restart Healer \u2192";
+        follEl.appendChild(btn);
+      });
     }
+
+    mountAllWidgets();
+    updateAllWidgets();
+    renderPresetChips();
+    syncUndoRedoButtons();
   }
 
-  function triggerActionById(actionId) {
-    const act = state.actions.find((a) => a.id === actionId);
-    if (act) handleActionClick(act);
-  }
+  function mountAllWidgets() {
+    const grid = document.getElementById("genui-grid");
+    if (!grid || !state.blueprint) return;
+    grid.innerHTML = "";
+    state.widgetInstances.clear();
 
-  function handleActionClick(action) {
-    if (action.confirm) {
-      state.pendingAction = action;
-      document.getElementById("modal-title").textContent = `Confirm: ${action.label}`;
-      document.getElementById("modal-desc").textContent = action.description;
-      document.getElementById("modal-cmd").textContent = action.command;
-      document.getElementById("confirm-modal").classList.remove("hidden");
-      return;
-    }
-    executeAction(action);
-  }
+    const widgets = state.blueprint.widgets || [];
+    widgets.forEach((widget, idx) => {
+      const card = document.createElement("article");
+      const span = [3, 4, 6, 8, 12].includes(widget.span) ? widget.span : 6;
+      const emph = widget.emphasis && widget.emphasis !== "normal" ? ` emph-${widget.emphasis}` : "";
+      card.className = `panel genui-widget span-${span}${emph}`;
+      card.dataset.wid = widget.id;
+      card.dataset.wtype = widget.type;
 
-  async function executeAction(action) {
-    try {
-      const res = await apiPost(`/api/v1/actions/${encodeURIComponent(action.id)}/launch`, {});
-      toast(`Launched "${res.label}" in ${res.terminal} (PID ${res.pid})`);
-    } catch (err) {
-      toast(`Failed to launch "${action.label}": ${err.message}`, true);
-    }
-  }
+      const head = document.createElement("div");
+      head.className = "panel-head";
+      head.innerHTML = `
+        <div>
+          <h2>${esc(widget.title)}</h2>
+          ${widget.subtitle ? `<div class="panel-sub">${esc(widget.subtitle)}</div>` : ""}
+        </div>
+        <div class="widget-tools">
+          <button type="button" class="wtool-btn" data-wact="span" title="Cycle column width (${span}/12)">${span}/12</button>
+          <button type="button" class="wtool-btn" data-wact="up" title="Move widget up" ${idx === 0 ? "disabled" : ""}>&uarr;</button>
+          <button type="button" class="wtool-btn" data-wact="down" title="Move widget down" ${idx === widgets.length - 1 ? "disabled" : ""}>&darr;</button>
+          <button type="button" class="wtool-btn danger" data-wact="remove" title="Remove widget">&times;</button>
+        </div>
+      `;
+      head.addEventListener("click", (ev) => {
+        const btn = ev.target.closest("[data-wact]");
+        if (!btn) return;
+        handleWidgetToolAction(widget.id, btn.dataset.wact);
+      });
 
-  // ---------- Data Loading & SSE Live Stream ----------
-  function appendHistoryPoint(snap) {
-    if (!snap || !snap.cpu || !snap.memory) return;
-    const gpu = snap.gpu || {};
-    const pulse = snap.pulse || {};
-    const lastTs = state.history.length ? state.history[state.history.length - 1].ts : 0;
-    if (snap.ts <= lastTs) return;
-    state.history.push({
-      ts: snap.ts,
-      cpu_pct: snap.cpu.percent,
-      load_1m: snap.cpu.load_1m,
-      mem_pct: snap.memory.percent,
-      mem_used_mb: snap.memory.used_mb,
-      swap_pct: snap.memory.swap_percent,
-      disk_pct: snap.disk.percent,
-      disk_read_kbs: snap.disk.read_kbs,
-      disk_write_kbs: snap.disk.write_kbs,
-      net_rx_kbs: snap.network.rx_kbs,
-      net_tx_kbs: snap.network.tx_kbs,
-      gpu_pct: gpu.utilization_pct ?? null,
-      gpu_mem_pct: gpu.memory_pct ?? null,
-      gpu_temp_c: gpu.temp_c ?? null,
-      cpu_temp_c: snap.cpu.temp_c ?? null,
-      anomalies_seen: pulse.anomalies_seen || 0,
-      edr_events: pulse.edr_events || 0,
-      scans_seen: pulse.scans_seen || 0,
+      const body = document.createElement("div");
+      body.className = "widget-body";
+      card.appendChild(head);
+      card.appendChild(body);
+      grid.appendChild(card);
+
+      const instance = createWidgetInstance(widget, card, body);
+      state.widgetInstances.set(widget.id, instance);
     });
-    const cutoff = snap.ts - state.windowSec;
-    while (state.history.length > 2 && state.history[0].ts < cutoff) {
-      state.history.shift();
-    }
   }
 
-  async function loadHistory() {
-    try {
-      const data = await apiGet(`/api/v1/telemetry/history?window=${state.windowSec}&max_points=320`);
-      state.history = data.points || [];
-      renderAllCharts();
-    } catch (err) {
-      console.error("History load error:", err);
+  function handleWidgetToolAction(wid, action) {
+    if (!state.blueprint) return;
+    const list = state.blueprint.widgets || [];
+    const idx = list.findIndex((w) => w.id === wid);
+    if (idx === -1) return;
+    pushUndo();
+    if (action === "remove") {
+      list.splice(idx, 1);
+    } else if (action === "up" && idx > 0) {
+      [list[idx - 1], list[idx]] = [list[idx], list[idx - 1]];
+    } else if (action === "down" && idx < list.length - 1) {
+      [list[idx + 1], list[idx]] = [list[idx], list[idx + 1]];
+    } else if (action === "span") {
+      const cycle = [4, 6, 8, 12];
+      const cur = list[idx].span || 6;
+      const next = cycle[(cycle.indexOf(cur) + 1) % cycle.length];
+      list[idx].span = next;
     }
+    state.blueprintMeta.source = "edited";
+    mountAllWidgets();
+    updateAllWidgets();
+    syncUndoRedoButtons();
   }
 
-  async function pollFallbackTick() {
-    if (state.paused) return;
-    // Only poll if SSE hasn't delivered a telemetry frame in the last 3.5 seconds
-    if (Date.now() - state.lastTelemetryAt < 3500) return;
-    try {
-      const [current, evs] = await Promise.all([
-        apiGet("/api/v1/telemetry/current"),
-        apiGet(buildEventsApiUrl(250)),
-      ]);
-      state.lastTelemetryAt = Date.now();
-      renderSnapshot(current);
-      appendHistoryPoint(current);
-      state.events = evs.events || state.events;
-      renderEvents();
-      renderAllCharts();
-      if (!state.actions.length) {
-        const acts = await apiGet("/api/v1/actions");
-        state.actions = acts.actions || [];
-        renderActions();
+  function createWidgetInstance(widget, card, body) {
+    const cfg = widget.config || {};
+    const t = widget.type;
+
+    if (t === "hero_brief") {
+      const tone = cfg.tone || "info";
+      const badgesHtml = (cfg.badges || [])
+        .map(
+          (b) =>
+            `<span class="hero-badge tone-${esc(b.tone || "info")}"><span class="hero-badge-k">${esc(b.label)}:</span><span class="hero-badge-v">${esc(b.value)}</span></span>`
+        )
+        .join("");
+      body.innerHTML = `
+        <div class="hero-brief-box tone-${esc(tone)}">
+          <div class="hero-headline">${esc(cfg.headline || widget.title)}</div>
+          <div class="hero-summary">${esc(cfg.summary || "")}</div>
+          ${badgesHtml ? `<div class="hero-badges">${badgesHtml}</div>` : ""}
+        </div>
+      `;
+      return { widget, card, body, update() {} };
+    }
+
+    if (t === "kpi_strip") {
+      const metrics = cfg.metrics || ["cpu", "memory", "gpu", "disk", "network", "sentinel"];
+      const container = document.createElement("div");
+      container.className = "genui-kpi-grid";
+      body.appendChild(container);
+      return {
+        widget,
+        card,
+        body,
+        update(snap) {
+          container.innerHTML = metrics
+            .map((mk) => {
+              const d = extractKpiData(mk, snap);
+              const coreHtml =
+                d.cores && d.cores.length
+                  ? `<div class="core-bars">${d.cores
+                      .map((c) => `<div class="core-bar"><span style="height:${Math.max(6, Math.min(100, c))}%"></span></div>`)
+                      .join("")}</div>`
+                  : "";
+              const meterHtml = d.meter
+                ? `<div class="meter"><div class="meter-fill ${esc(d.meter.cls)}" style="width:${Math.max(0, Math.min(100, d.meter.pct))}%"></div></div>`
+                : "";
+              return `
+                <div class="kpi-card${d.sentinelAccent ? " kpi-sentinel" : ""}">
+                  <div class="kpi-head">
+                    <span class="kpi-label">${esc(d.label)}</span>
+                    <span class="kpi-sub">${esc(d.sub)}</span>
+                  </div>
+                  <div class="kpi-value">${esc(d.val)}</div>
+                  <div class="kpi-foot">${esc(d.foot)}</div>
+                  ${coreHtml}${meterHtml}
+                </div>
+              `;
+            })
+            .join("");
+        },
+      };
+    }
+
+    if (t === "gauge_cluster") {
+      const gauges = cfg.gauges || ["cpu", "memory", "gpu", "vram"];
+      const grid = document.createElement("div");
+      grid.className = "gauge-grid";
+      body.appendChild(grid);
+      const R = 40;
+      const ARC_LEN = Math.PI * R; // semicircle ~125.66
+      return {
+        widget,
+        card,
+        body,
+        update(snap) {
+          grid.innerHTML = gauges
+            .map((gk) => {
+              const g = extractGaugeData(gk, snap);
+              const clamped = Math.max(0, Math.min(100, Number(g.pct) || 0));
+              const offset = ARC_LEN * (1 - clamped / 100);
+              const col = gaugeColor(clamped, gk);
+              return `
+                <div class="gauge-card">
+                  <svg class="gauge-svg" viewBox="0 0 100 62" aria-label="${esc(g.label)} ${esc(g.text)}">
+                    <path class="gauge-track" d="M 10 54 A 40 40 0 0 1 90 54" />
+                    <path class="gauge-arc" d="M 10 54 A 40 40 0 0 1 90 54"
+                          style="stroke:${col};stroke-dasharray:${ARC_LEN.toFixed(2)};stroke-dashoffset:${offset.toFixed(2)}" />
+                    <text class="gauge-val" x="50" y="48">${esc(g.text)}</text>
+                  </svg>
+                  <div class="gauge-lbl">${esc(g.label)}</div>
+                  <div class="gauge-sub">${esc(g.sub)}</div>
+                </div>
+              `;
+            })
+            .join("");
+        },
+      };
+    }
+
+    if (t === "timeline_chart") {
+      const spec = resolveChartSpec(cfg);
+      const cid = `genui-canvas-${widget.id}`;
+      const legendHtml = spec.series
+        .map((k) => {
+          const m = SERIES_META[k] || { label: k, color: "#22d3ee" };
+          return `<span class="leg"><i class="sw" style="background:${m.color}"></i>${esc(m.label)}</span>`;
+        })
+        .join("");
+      body.innerHTML = `
+        <div class="panel-head" style="margin-bottom:0.35rem">
+          <div class="legend">${legendHtml}</div>
+          <div class="chart-stats" data-role="stats">--</div>
+        </div>
+        <div class="canvas-wrap">
+          <canvas id="${esc(cid)}"></canvas>
+          <div class="chart-tooltip" data-role="tip"></div>
+        </div>
+      `;
+      const canvas = body.querySelector("canvas");
+      const tip = body.querySelector('[data-role="tip"]');
+      const statsEl = body.querySelector('[data-role="stats"]');
+
+      canvas.addEventListener("mousemove", (ev) => {
+        const rect = canvas.getBoundingClientRect();
+        const plotW = Math.max(10, rect.width - 54);
+        const relX = ev.clientX - rect.left - 42;
+        if (relX < 0 || relX > plotW || !state.history.length) {
+          state.hoverIndex[cid] = null;
+        } else {
+          state.hoverIndex[cid] = Math.round((relX / plotW) * (state.history.length - 1));
+        }
+        drawCanvasChart(canvas, tip, spec.series, spec.options);
+      });
+      canvas.addEventListener("mouseleave", () => {
+        state.hoverIndex[cid] = null;
+        drawCanvasChart(canvas, tip, spec.series, spec.options);
+      });
+
+      return {
+        widget,
+        card,
+        body,
+        update() {
+          drawCanvasChart(canvas, tip, spec.series, spec.options);
+          const latest = state.history[state.history.length - 1];
+          if (latest && statsEl) {
+            const parts = spec.series.slice(0, 2).map((k) => {
+              const m = SERIES_META[k];
+              const v = latest[k];
+              return `${m ? m.label : k}: ${v == null ? "N/A" : m && m.fmt ? m.fmt(v) : v}`;
+            });
+            statsEl.textContent = parts.join(" • ");
+          }
+        },
+      };
+    }
+
+    if (t === "event_feed") {
+      const fState = {
+        source: cfg.source || "all",
+        category: cfg.category || "all",
+        severity: cfg.severity || "all",
+        window: cfg.window || "all",
+        search: cfg.search || "",
+        limit: cfg.limit || 80,
+        items: [],
+      };
+      const tpl = document.getElementById("event-feed-filters-tpl");
+      if (tpl && tpl.content) {
+        const frag = tpl.content.cloneNode(true);
+        // Strip duplicate IDs so multiple event_feed widgets can coexist cleanly
+        frag.querySelectorAll("[id]").forEach((el) => el.removeAttribute("id"));
+        body.appendChild(frag);
+      } else {
+        body.innerHTML = `<div class="event-feed" data-role="list" style="height:340px"></div>`;
       }
-      const badge = document.getElementById("stream-badge");
-      if (badge && !badge.textContent.includes("LIVE STREAM")) {
-        badge.className = "pill pill-live";
-        badge.innerHTML = '<span class="dot"></span>LIVE POLL';
+      const selSrc = body.querySelector('[data-f="source"]');
+      const selCat = body.querySelector('[data-f="category"]');
+      const selSev = body.querySelector('[data-f="severity"]');
+      const selWin = body.querySelector('[data-f="window"]');
+      const inpSearch = body.querySelector('[data-f="search"]');
+      const resetBtn = body.querySelector('[data-f="reset"]');
+      const countEl = body.querySelector('[data-role="count"]');
+      const listEl = body.querySelector('[data-role="list"]');
+      if (selSrc) selSrc.value = fState.source;
+      if (selCat) selCat.value = fState.category;
+      if (selSev) selSev.value = fState.severity;
+      if (selWin) selWin.value = fState.window;
+      if (inpSearch) inpSearch.value = fState.search;
+
+      function syncFilterBadges() {
+        const active =
+          fState.source !== "all" ||
+          fState.category !== "all" ||
+          fState.severity !== "all" ||
+          fState.window !== "all" ||
+          Boolean(fState.search.trim());
+        if (resetBtn) resetBtn.classList.toggle("hidden", !active);
+        if (selSrc) selSrc.classList.toggle("is-filtered", fState.source !== "all");
+        if (selCat) selCat.classList.toggle("is-filtered", fState.category !== "all");
+        if (selSev) selSev.classList.toggle("is-filtered", fState.severity !== "all");
+        if (selWin) selWin.classList.toggle("is-filtered", fState.window !== "all");
+        if (inpSearch) inpSearch.classList.toggle("is-filtered", Boolean(fState.search.trim()));
       }
-    } catch (err) {
-      console.error("Fallback poll error:", err);
-    }
-  }
 
-  async function loadInitialData() {
-    if (window.location.protocol === "file:") {
-      showBannerNotice(
-        'You opened <code>index.html</code> directly as a static file. Open the live local server instead: ' +
-        '<a href="http://127.0.0.1:8787/" style="color:#22d3ee;font-weight:700;text-decoration:underline">http://127.0.0.1:8787/</a>'
-      );
-      document.getElementById("host-meta").textContent = "Static file preview — open http://127.0.0.1:8787/ for live telemetry";
-      return;
-    }
-
-    const results = await Promise.allSettled([
-      apiGet("/api/v1/telemetry/current"),
-      apiGet(`/api/v1/telemetry/history?window=${state.windowSec}&max_points=320`),
-      apiGet(buildEventsApiUrl(250)),
-      apiGet("/api/v1/actions"),
-    ]);
-
-    let anyFailed = false;
-    if (results[1].status === "fulfilled") {
-      state.history = results[1].value.points || [];
-    } else {
-      anyFailed = true;
-    }
-    if (results[2].status === "fulfilled") {
-      state.events = results[2].value.events || [];
-      renderEvents();
-    } else {
-      anyFailed = true;
-    }
-    if (results[3].status === "fulfilled") {
-      state.actions = results[3].value.actions || [];
-      renderActions();
-    } else {
-      anyFailed = true;
-    }
-    if (results[0].status === "fulfilled") {
-      state.lastTelemetryAt = Date.now();
-      renderSnapshot(results[0].value);
-      appendHistoryPoint(results[0].value);
-      renderAllCharts();
-    } else {
-      anyFailed = true;
-    }
-
-    const klToggle = document.getElementById("kl-optional-toggle");
-    if (klToggle && !klToggle.dataset.wired) {
-      klToggle.dataset.wired = "1";
-      klToggle.addEventListener("click", () => {
-        showOptionalKlMetrics = !showOptionalKlMetrics;
+      async function fetchFiltered() {
+        syncFilterBadges();
+        const params = new URLSearchParams();
+        params.set("limit", String(fState.limit));
+        if (fState.source !== "all") params.set("source", fState.source);
+        if (fState.category !== "all") params.set("category", fState.category);
+        if (fState.severity !== "all") params.set("severity", fState.severity);
+        if (fState.window !== "all") params.set("since_sec", fState.window);
+        if (fState.search.trim()) params.set("q", fState.search.trim());
         try {
-          localStorage.setItem("sc_kl_optional", showOptionalKlMetrics ? "1" : "0");
-        } catch (_) {}
-        if (lastKnowledgeLoop) {
-          renderKnowledgeLoop(lastKnowledgeLoop);
+          const data = await apiGet(`/api/v1/events?${params.toString()}`);
+          fState.items = data.events || [];
+          renderList();
+        } catch (_e) {}
+      }
+
+      function renderTags(ev) {
+        const tags = (ev.details && Array.isArray(ev.details.tags)) ? ev.details.tags : [];
+        if (!tags.length) return "";
+        const clsMap = {
+          escalation: "ev-tag-escalation",
+          gemini: "ev-tag-gemini",
+          gemma: "ev-tag-gemma",
+          ollama: "ev-tag-ollama",
+          edr: "ev-tag-edr",
+          usb: "ev-tag-usb",
+          remediation: "ev-tag-remediation",
+          vault_ledger: "ev-tag-vault",
+          knowledge_gap: "ev-tag-gap",
+          network: "ev-tag-net",
+          malware: "ev-tag-malware",
+        };
+        return `<span class="ev-tags">${tags
+          .slice(0, 4)
+          .map((tg) => `<span class="ev-tag ${clsMap[tg] || ""}">${esc(tg)}</span>`)
+          .join("")}</span>`;
+      }
+
+      function renderList() {
+        if (countEl) countEl.textContent = `${fState.items.length} events`;
+        if (!fState.items.length) {
+          listEl.innerHTML = `<div class="empty-state">No matching events for current filter.</div>`;
+          return;
+        }
+        listEl.innerHTML = fState.items
+          .map((ev) => {
+            const sev = (ev.severity || "info").toLowerCase();
+            return `
+              <div class="event-row sev-${esc(sev)}">
+                <span class="ev-time">${fmtTime(ev.ts)}</span>
+                <span class="ev-sev ${esc(sev)}">${esc(sev)}</span>
+                <span class="ev-src" title="${esc(ev.source)}">${esc(ev.source)}</span>
+                <div class="ev-body">
+                  ${renderTags(ev)}
+                  <span class="ev-title">${esc(ev.title)}</span>
+                  <span class="ev-msg">${esc(ev.message)}</span>
+                </div>
+              </div>
+            `;
+          })
+          .join("");
+      }
+
+      selSrc?.addEventListener("change", () => {
+        fState.source = selSrc.value;
+        fetchFiltered();
+      });
+      selCat?.addEventListener("change", () => {
+        fState.category = selCat.value;
+        fetchFiltered();
+      });
+      selSev?.addEventListener("change", () => {
+        fState.severity = selSev.value;
+        fetchFiltered();
+      });
+      selWin?.addEventListener("change", () => {
+        fState.window = selWin.value;
+        fetchFiltered();
+      });
+      resetBtn?.addEventListener("click", () => {
+        fState.source = "all";
+        fState.category = "all";
+        fState.severity = "all";
+        fState.window = "all";
+        fState.search = "";
+        if (selSrc) selSrc.value = "all";
+        if (selCat) selCat.value = "all";
+        if (selSev) selSev.value = "all";
+        if (selWin) selWin.value = "all";
+        if (inpSearch) inpSearch.value = "";
+        fetchFiltered();
+      });
+      let deb = null;
+      inpSearch?.addEventListener("input", () => {
+        fState.search = inpSearch.value;
+        clearTimeout(deb);
+        deb = setTimeout(fetchFiltered, 220);
+      });
+
+      fetchFiltered();
+      return {
+        widget,
+        card,
+        body,
+        onEvent() {
+          fetchFiltered();
+        },
+        update() {},
+      };
+    }
+
+    if (t === "process_table") {
+      const sortBy = cfg.sort_by || "cpu";
+      const limit = cfg.limit || 10;
+      const filterText = (cfg.filter || "").toLowerCase();
+      body.innerHTML = `
+        <div class="table-scroll">
+          <table class="proc-table">
+            <thead>
+              <tr><th>PID</th><th>Command</th><th>User</th><th>CPU</th><th>MEM</th></tr>
+            </thead>
+            <tbody data-role="tbody"></tbody>
+          </table>
+        </div>
+      `;
+      const tbody = body.querySelector('[data-role="tbody"]');
+      return {
+        widget,
+        card,
+        body,
+        update(snap) {
+          let procs = [...((snap && snap.processes) || [])];
+          if (filterText) {
+            procs = procs.filter(
+              (p) =>
+                String(p.command || "").toLowerCase().includes(filterText) ||
+                String(p.user || "").toLowerCase().includes(filterText)
+            );
+          }
+          procs.sort((a, b) => (sortBy === "mem" ? (b.mem_pct || 0) - (a.mem_pct || 0) : (b.cpu_pct || 0) - (a.cpu_pct || 0)));
+          procs = procs.slice(0, limit);
+          if (!procs.length) {
+            tbody.innerHTML = `<tr><td colspan="5" class="empty-state">No matching processes.</td></tr>`;
+            return;
+          }
+          tbody.innerHTML = procs
+            .map(
+              (p) => `
+                <tr>
+                  <td>${esc(p.pid)}</td>
+                  <td title="${esc(p.command)}">${esc(p.command)}</td>
+                  <td>${esc(p.user)}</td>
+                  <td style="color:${(p.cpu_pct || 0) >= 35 ? "var(--amber)" : "var(--cyan)"}">${Number(p.cpu_pct || 0).toFixed(1)}%</td>
+                  <td style="color:${(p.mem_pct || 0) >= 20 ? "var(--amber)" : "var(--emerald)"}">${Number(p.mem_pct || 0).toFixed(1)}%</td>
+                </tr>
+              `
+            )
+            .join("");
+        },
+      };
+    }
+
+    if (t === "service_health") {
+      const flt = cfg.filter || "all";
+      const showModels = cfg.show_models !== false;
+      body.innerHTML = `<div class="service-list" data-role="list"></div><div class="ollama-models" data-role="models"></div>`;
+      const listEl = body.querySelector('[data-role="list"]');
+      const modEl = body.querySelector('[data-role="models"]');
+      return {
+        widget,
+        card,
+        body,
+        update(snap) {
+          let svcs = [...((snap && snap.services) || [])];
+          if (flt === "security") {
+            svcs = svcs.filter((s) => /sentinel|auditd|clamav|ufw|ssh|website/i.test(s.name || ""));
+          } else if (flt === "ai") {
+            svcs = svcs.filter((s) => /ollama|sentinel-healer/i.test(s.name || ""));
+          } else if (flt === "issues") {
+            svcs = svcs.filter((s) => s.active_state !== "active");
+          }
+          listEl.innerHTML = svcs.length
+            ? svcs
+                .map((s) => {
+                  const st = s.active_state || "unknown";
+                  const cls = st === "active" ? "svc-active" : st === "failed" ? "svc-failed" : "svc-inactive";
+                  return `<div class="svc-row"><span class="svc-name">${esc(s.name)}</span><span class="svc-state ${cls}">${esc(st)}</span></div>`;
+                })
+                .join("")
+            : `<div class="empty-state">All services nominal (no issues).</div>`;
+
+          if (showModels && snap && snap.ollama) {
+            const installed = snap.ollama.installed_models || [];
+            const runningNames = new Set((snap.ollama.running_models || []).map((m) => m.name));
+            modEl.innerHTML = installed
+              .map(
+                (m) =>
+                  `<span class="model-chip">${runningNames.has(m.name) ? "● " : ""}${esc(m.name)}</span>`
+              )
+              .join("");
+          } else {
+            modEl.innerHTML = "";
+          }
+        },
+      };
+    }
+
+    if (t === "ollama_monitor") {
+      body.innerHTML = `<div class="ollama-widget-body" data-role="body"></div>`;
+      const bEl = body.querySelector('[data-role="body"]');
+      bEl.addEventListener("click", (ev) => {
+        const btn = ev.target.closest("[data-use-model]");
+        if (!btn) return;
+        const m = btn.dataset.useModel;
+        const sel = document.getElementById("genui-model-select");
+        if (sel) sel.value = m;
+        toast(`Selected Ollama model: ${m}`);
+      });
+      return {
+        widget,
+        card,
+        body,
+        update(snap) {
+          const ol = (snap && snap.ollama) || {};
+          const running = ol.running_models || [];
+          const installed = ol.installed_models || [];
+          const runSet = new Set(running.map((m) => m.name));
+          const statusRow = `
+            <div class="bridge-grid">
+              <div class="bridge-stat"><div class="bridge-stat-k">Engine</div><div class="bridge-stat-v" style="color:${ol.reachable ? "var(--emerald)" : "var(--rose)"}">${ol.reachable ? "ONLINE (127.0.0.1)" : "OFFLINE"}</div></div>
+              <div class="bridge-stat"><div class="bridge-stat-k">Loaded in VRAM</div><div class="bridge-stat-v">${running.length} active / ${installed.length} installed</div></div>
+            </div>
+          `;
+          const rows = installed
+            .map((m) => {
+              const loaded = runSet.has(m.name);
+              const gb = m.size ? `${(m.size / 1024 ** 3).toFixed(1)} GB` : "";
+              return `
+                <div class="ollama-model-row${loaded ? " is-loaded" : ""}">
+                  <div>
+                    <strong>${loaded ? "● " : ""}${esc(m.name)}</strong>
+                    <div class="ollama-model-meta">${loaded ? "ACTIVE IN VRAM" : "On disk"} ${gb ? `• ${gb}` : ""}</div>
+                  </div>
+                  <button type="button" class="ctrl-btn ctrl-mini" data-use-model="${esc(m.name)}">Use for GenUI</button>
+                </div>
+              `;
+            })
+            .join("");
+          bEl.innerHTML = statusRow + (rows || `<div class="empty-state">No local Ollama models detected.</div>`);
+        },
+      };
+    }
+
+    if (t === "knowledge_loop") {
+      let showOpt = cfg.show_optional !== false;
+      body.innerHTML = `<div class="kl-body" data-role="kl"></div>`;
+      const klEl = body.querySelector('[data-role="kl"]');
+      klEl.addEventListener("click", (ev) => {
+        if (ev.target.closest("[data-toggle-opt]")) {
+          showOpt = !showOpt;
+          if (state.latest) renderKl(state.latest);
         }
       });
+      function renderKl(snap) {
+        const kl = (snap && snap.knowledge_loop) || {};
+        const req = kl.required || {};
+        const opt = kl.optional || {};
+        const recent = (opt.recent_gaps || [])
+          .map((g) => `<span class="kl-gap-chip">${esc(g.topic || g.skill || "gap")}</span>`)
+          .join("");
+        klEl.innerHTML = `
+          <div class="kl-section-label">
+            <span>Required Knowledgebank Metrics <span class="kl-tag kl-tag-req">${esc(kl.status || "UNKNOWN")}</span></span>
+            <button type="button" class="ctrl-btn kl-toggle-btn" data-toggle-opt="1">Optional: ${showOpt ? "ON" : "OFF"}</button>
+          </div>
+          <div class="kl-grid">
+            <div class="bridge-stat"><div class="bridge-stat-k">KB Version</div><div class="bridge-stat-v">${esc(req.kb_version || (req.kb_available ? "Installed" : "Not Detected"))}</div></div>
+            <div class="bridge-stat"><div class="bridge-stat-k">Skills / Drills</div><div class="bridge-stat-v">${req.skill_count ?? 0} / ${req.drill_count ?? 0}</div></div>
+            <div class="bridge-stat"><div class="bridge-stat-k">Unresolved Gaps</div><div class="bridge-stat-v">${req.user_unresolved_gaps ?? 0} (Resolved: ${req.user_resolved_gaps ?? 0})</div></div>
+            <div class="bridge-stat"><div class="bridge-stat-k">Gemma Profiles</div><div class="bridge-stat-v">${esc((req.gemma_profiles || []).join(", ") || "None")}</div></div>
+          </div>
+          ${
+            showOpt
+              ? `
+            <div class="kl-section-label"><span>Optional Daemon &amp; Escalation Metrics <span class="kl-tag kl-tag-opt">BRIDGE</span></span></div>
+            <div class="kl-grid">
+              <div class="bridge-stat"><div class="bridge-stat-k">Daemon Gaps</div><div class="bridge-stat-v">${opt.daemon_unresolved_gaps ?? "N/A"}</div></div>
+              <div class="bridge-stat"><div class="bridge-stat-k">Escalation</div><div class="bridge-stat-v">${req.escalation_triggered ? "TRIGGERED" : "Standby"}</div></div>
+              <div class="bridge-stat"><div class="bridge-stat-k">Agent Handoff</div><div class="bridge-stat-v">${opt.agent_handoff_ready ? "READY" : "Idle"}</div></div>
+              <div class="bridge-stat"><div class="bridge-stat-k">Cloud Proposals</div><div class="bridge-stat-v">${opt.cloud_proposal_ready ? `${opt.cloud_proposal_valid_count} valid` : "None"}</div></div>
+            </div>
+            ${recent ? `<div class="kl-recent"><span>Recent topics:</span>${recent}</div>` : ""}
+          `
+              : ""
+          }
+        `;
+      }
+      return { widget, card, body, update: renderKl };
     }
 
-    if (anyFailed && results.every((r) => r.status === "rejected")) {
-      showBannerNotice(
-        'Cannot reach the Sentinel Console local API from this address. Make sure the service is running (<code>systemctl --user start sentinel-console.service</code>) and open ' +
-        '<a href="http://127.0.0.1:8787/" style="color:#22d3ee;font-weight:700;text-decoration:underline">http://127.0.0.1:8787/</a>.'
-      );
-      toast("Unable to reach local API — check http://127.0.0.1:8787/", true);
+    if (t === "bridge_panel") {
+      body.innerHTML = `<div class="bridge-body" data-role="bridge"></div>`;
+      const bEl = body.querySelector('[data-role="bridge"]');
+      bEl.addEventListener("click", (ev) => {
+        const btn = ev.target.closest("[data-launch-action]");
+        if (btn) triggerActionById(btn.dataset.launchAction);
+      });
+      return {
+        widget,
+        card,
+        body,
+        update(snap) {
+          const b = (snap && snap.bridge) || {};
+          if (!b.connected) {
+            bEl.innerHTML = `
+              <div class="bridge-note">
+                Deep root-protected vault/ledger bridge is not connected yet. Capture a one-shot deep snapshot anytime without modifying <code>sentinel-stack</code>.
+                <div class="bridge-btn-row">
+                  <button type="button" class="ctrl-btn btn-primary" data-launch-action="deep-snapshot">Capture Deep Snapshot</button>
+                </div>
+              </div>
+            `;
+            return;
+          }
+          const st = b.status || {};
+          bEl.innerHTML = `
+            <div class="bridge-grid">
+              <div class="bridge-stat"><div class="bridge-stat-k">Bridge Status</div><div class="bridge-stat-v" style="color:var(--emerald)">CONNECTED</div></div>
+              <div class="bridge-stat"><div class="bridge-stat-k">Pending AI Advice</div><div class="bridge-stat-v">${st.pending_advice_count ?? "--"}</div></div>
+              <div class="bridge-stat"><div class="bridge-stat-k">Vault Entries</div><div class="bridge-stat-v">${st.vault_entries ?? "--"}</div></div>
+              <div class="bridge-stat"><div class="bridge-stat-k">Forensic Ledger</div><div class="bridge-stat-v">${st.ledger_entries ?? "--"} rows</div></div>
+            </div>
+          `;
+        },
+      };
+    }
+
+    if (t === "command_deck") {
+      const cats = new Set((cfg.categories || []).map((c) => c.toLowerCase()));
+      const aids = new Set(cfg.action_ids || []);
+      body.innerHTML = `<div class="action-deck" data-role="deck"></div>`;
+      const dEl = body.querySelector('[data-role="deck"]');
+      dEl.addEventListener("click", (ev) => {
+        const btn = ev.target.closest("[data-action-id]");
+        if (btn) triggerActionById(btn.dataset.actionId);
+      });
+
+      function renderDeck() {
+        let acts = state.actions || [];
+        if (aids.size) {
+          acts = acts.filter((a) => aids.has(a.id));
+        } else if (cats.size) {
+          acts = acts.filter((a) => cats.has(String(a.category || "").toLowerCase()));
+        }
+        if (!acts.length) acts = state.actions.slice(0, 6);
+
+        const grouped = new Map();
+        acts.forEach((a) => {
+          const k = a.category || "Operations";
+          if (!grouped.has(k)) grouped.set(k, []);
+          grouped.get(k).push(a);
+        });
+
+        dEl.innerHTML = Array.from(grouped.entries())
+          .map(
+            ([cat, items]) => `
+              <div>
+                <h3 class="action-cat-title">${esc(cat)}</h3>
+                <div class="action-grid">
+                  ${items
+                    .map(
+                      (a) => `
+                    <button type="button" class="action-btn${a.confirm ? " needs-confirm" : ""}" data-action-id="${esc(a.id)}">
+                      <div class="action-btn-top">
+                        <span class="action-badge">${esc(a.badge || "RUN")}</span>
+                        ${a.requires_root ? `<span class="action-root">pkexec</span>` : ""}
+                      </div>
+                      <span class="action-label">${esc(a.label)}</span>
+                      <span class="action-desc">${esc(a.description)}</span>
+                    </button>
+                  `
+                    )
+                    .join("")}
+                </div>
+              </div>
+            `
+          )
+          .join("");
+      }
+      renderDeck();
+      return { widget, card, body, update: renderDeck };
+    }
+
+    if (t === "control_strip") {
+      const controls = cfg.controls || ["game_mode", "cooldown", "window", "export"];
+      body.innerHTML = `<div class="control-strip-row" data-role="ctrls"></div>`;
+      const row = body.querySelector('[data-role="ctrls"]');
+      row.addEventListener("click", (ev) => {
+        const btn = ev.target.closest("[data-ctrl]");
+        if (!btn) return;
+        const c = btn.dataset.ctrl;
+        if (c === "game_mode") openMonitorModal();
+        else if (c === "cooldown") openCooldownModal();
+        else if (c === "export") exportSnapshotJson();
+        else if (c === "pause_feed") toggleFeedPause();
+        else if (c.startsWith("win:")) setTimeWindow(Number(c.slice(4)));
+      });
+      return {
+        widget,
+        card,
+        body,
+        update() {
+          const m = state.monitoring || {};
+          const cd = state.aiCooldown || {};
+          const parts = [];
+          if (controls.includes("game_mode")) {
+            const label = m.paused ? "Resume FritShield (Paused)" : "Pause FritShield (Game Mode)";
+            parts.push(`<button type="button" class="ctrl-btn ctrl-monitor ${m.paused ? "is-paused" : "is-active"}" data-ctrl="game_mode">${esc(label)}</button>`);
+          }
+          if (controls.includes("cooldown")) {
+            const cdTxt = !cd.known ? "AI Cooldown: --" : cd.enabled ? `AI Cooldown: ON (${fmtDuration(cd.seconds)})` : "AI Cooldown: OFF";
+            parts.push(`<button type="button" class="ctrl-btn ctrl-cooldown ${cd.known ? (cd.enabled ? "is-on" : "is-off") : ""}" data-ctrl="cooldown">${esc(cdTxt)}</button>`);
+          }
+          if (controls.includes("window")) {
+            parts.push(`
+              <div class="window-group">
+                ${[
+                  [300, "5m"],
+                  [900, "15m"],
+                  [3600, "1h"],
+                  [21600, "6h"],
+                ]
+                  .map(
+                    ([w, lbl]) =>
+                      `<button type="button" class="seg-btn${state.windowSec === w ? " active" : ""}" data-ctrl="win:${w}">${lbl}</button>`
+                  )
+                  .join("")}
+              </div>
+            `);
+          }
+          if (controls.includes("pause_feed")) {
+            parts.push(`<button type="button" class="ctrl-btn${state.paused ? " paused" : ""}" data-ctrl="pause_feed">${state.paused ? "Resume Feed" : "Pause Feed"}</button>`);
+          }
+          if (controls.includes("export")) {
+            parts.push(`<button type="button" class="ctrl-btn" data-ctrl="export">Export Snapshot JSON</button>`);
+          }
+          row.innerHTML = parts.join("");
+        },
+      };
+    }
+
+    if (t === "insight_cards") {
+      const cards = cfg.cards || [];
+      body.innerHTML = `
+        <div class="insight-grid">
+          ${cards
+            .map(
+              (c) => `
+            <div class="insight-card tone-${esc(c.tone || "info")}">
+              <div class="insight-title">${esc(c.title)}</div>
+              <div class="insight-val">${esc(c.value)}</div>
+              <div class="insight-detail">${esc(c.detail)}</div>
+            </div>
+          `
+            )
+            .join("")}
+        </div>
+      `;
+      return { widget, card, body, update() {} };
+    }
+
+    if (t === "diagnostic_checklist") {
+      const items = (cfg.items || []).map((it) => ({ ...it }));
+      const list = document.createElement("div");
+      list.className = "checklist-list";
+      body.appendChild(list);
+
+      function renderChecklist() {
+        list.innerHTML = items
+          .map(
+            (it, idx) => `
+          <div class="checklist-item${it.checked ? " is-checked" : ""}">
+            <label class="checklist-left">
+              <input type="checkbox" data-chk="${idx}" ${it.checked ? "checked" : ""}>
+              <div>
+                <div class="checklist-label">${esc(it.label)}</div>
+                ${it.detail ? `<div class="checklist-detail">${esc(it.detail)}</div>` : ""}
+              </div>
+            </label>
+            <div class="checklist-actions">
+              ${it.action_id ? `<button type="button" class="ctrl-btn ctrl-mini" data-run-act="${esc(it.action_id)}">Run</button>` : ""}
+              ${it.prompt ? `<button type="button" class="ctrl-btn ctrl-mini ctrl-violet" data-run-prompt="${esc(it.prompt)}">Ask AI</button>` : ""}
+            </div>
+          </div>
+        `
+          )
+          .join("");
+      }
+
+      list.addEventListener("change", (ev) => {
+        const chk = ev.target.closest("[data-chk]");
+        if (!chk) return;
+        items[Number(chk.dataset.chk)].checked = chk.checked;
+        renderChecklist();
+      });
+      list.addEventListener("click", (ev) => {
+        const actBtn = ev.target.closest("[data-run-act]");
+        if (actBtn) triggerActionById(actBtn.dataset.runAct);
+        const pBtn = ev.target.closest("[data-run-prompt]");
+        if (pBtn) {
+          setMode("refine");
+          document.getElementById("genui-prompt").value = pBtn.dataset.runPrompt;
+          triggerGenerate(false);
+        }
+      });
+
+      renderChecklist();
+      return { widget, card, body, update() {} };
+    }
+
+    body.innerHTML = `<div class="empty-state">Unsupported widget type: ${esc(t)}</div>`;
+    return { widget, card, body, update() {} };
+  }
+
+  function updateAllWidgets() {
+    for (const inst of state.widgetInstances.values()) {
+      try {
+        inst.update(state.latest);
+      } catch (_e) {}
     }
   }
 
-  function connectSSE() {
-    if (window.location.protocol === "file:") return;
-    if (state.sse) state.sse.close();
-    const badge = document.getElementById("stream-badge");
-    const sse = new EventSource("/api/v1/stream");
-    state.sse = sse;
-
-    sse.onopen = () => {
-      badge.className = "pill pill-live";
-      badge.innerHTML = '<span class="dot"></span>LIVE STREAM';
-    };
-
-    sse.onerror = () => {
-      badge.className = "pill pill-warn";
-      badge.innerHTML = '<span class="dot"></span>RECONNECTING';
-    };
-
-    sse.addEventListener("telemetry", (ev) => {
-      if (state.paused) return;
-      try {
-        const snap = JSON.parse(ev.data);
-        state.lastTelemetryAt = Date.now();
-        renderSnapshot(snap);
-        appendHistoryPoint(snap);
-        renderAllCharts();
-      } catch (err) {
-        console.error("SSE telemetry parse error:", err);
+  // ---------- Global Telemetry, Topbar & Modals ----------
+  function renderTopbarTelemetry(snap) {
+    if (!snap) return;
+    const host = snap.host || {};
+    const metaEl = document.getElementById("host-meta");
+    if (metaEl) {
+      metaEl.textContent = `${host.hostname || "localhost"} • ${host.os || "Linux"} • Kernel ${host.kernel || "--"} • Uptime ${fmtUptime(host.uptime_sec)}`;
+    }
+    if (snap.ai_cooldown) {
+      state.aiCooldown = snap.ai_cooldown;
+      const cdBtn = document.getElementById("cooldown-btn");
+      if (cdBtn) {
+        cdBtn.classList.remove("is-on", "is-off");
+        if (!snap.ai_cooldown.known) {
+          cdBtn.textContent = "AI Cooldown: --";
+        } else if (snap.ai_cooldown.enabled) {
+          cdBtn.classList.add("is-on");
+          cdBtn.textContent = `AI Cooldown: ON (${fmtDuration(snap.ai_cooldown.seconds)})`;
+        } else {
+          cdBtn.classList.add("is-off");
+          cdBtn.textContent = "AI Cooldown: OFF";
+        }
       }
-    });
-
-    sse.addEventListener("event", (ev) => {
-      if (state.paused) return;
-      try {
-        const item = JSON.parse(ev.data);
-        const f = getEventFilters();
-        if (!eventMatchesFilters(item, f)) return;
-        if (item.id != null && state.events.some((existing) => existing.id === item.id)) return;
-        state.events.unshift(item);
-        if (state.events.length > 400) state.events.pop();
-        renderEvents();
-      } catch (err) {
-        console.error("SSE event parse error:", err);
+    }
+    if (snap.monitoring) {
+      state.monitoring = snap.monitoring;
+      const mBtn = document.getElementById("monitor-toggle-btn");
+      const banner = document.getElementById("paused-banner");
+      if (mBtn) {
+        mBtn.classList.remove("is-active", "is-partial", "is-paused");
+        if (snap.monitoring.paused) {
+          mBtn.classList.add("is-paused");
+          mBtn.textContent = "Resume FritShield";
+        } else if (snap.monitoring.status === "partial") {
+          mBtn.classList.add("is-partial");
+          mBtn.textContent = "FritShield Partial";
+        } else {
+          mBtn.classList.add("is-active");
+          mBtn.textContent = "Pause FritShield";
+        }
       }
-    });
+      if (banner) {
+        banner.classList.toggle("hidden", !snap.monitoring.paused);
+      }
+    }
   }
 
-  // ---------- Controls Wiring ----------
-  document.querySelectorAll(".seg-btn").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      document.querySelectorAll(".seg-btn").forEach((b) => b.classList.remove("active"));
-      btn.classList.add("active");
-      state.windowSec = Number(btn.getAttribute("data-window") || 300);
-      loadHistory();
-    });
-  });
+  async function loadHistory(windowSec) {
+    try {
+      const data = await apiGet(`/api/v1/telemetry/history?window=${windowSec}&max_points=360`);
+      state.history = data.points || [];
+      updateAllWidgets();
+    } catch (_e) {}
+  }
 
-  document.getElementById("pause-btn").addEventListener("click", (ev) => {
+  function setTimeWindow(winSec) {
+    state.windowSec = winSec;
+    document.querySelectorAll(".topbar-controls .window-group .seg-btn").forEach((b) => {
+      b.classList.toggle("active", Number(b.dataset.window) === winSec);
+    });
+    loadHistory(winSec);
+  }
+
+  function toggleFeedPause() {
     state.paused = !state.paused;
-    const btn = ev.currentTarget;
-    btn.textContent = state.paused ? "Resume Feed" : "Pause Feed";
-    btn.classList.toggle("paused", state.paused);
-    const badge = document.getElementById("stream-badge");
-    if (state.paused) {
-      badge.className = "pill pill-warn";
-      badge.innerHTML = '<span class="dot"></span>PAUSED';
-    } else {
-      badge.className = "pill pill-live";
-      badge.innerHTML = '<span class="dot"></span>LIVE STREAM';
-      loadHistory();
+    const btn = document.getElementById("pause-btn");
+    if (btn) {
+      btn.classList.toggle("paused", state.paused);
+      btn.textContent = state.paused ? "Resume Feed" : "Pause Feed";
     }
-  });
+    updateAllWidgets();
+  }
 
-  document.getElementById("export-btn").addEventListener("click", () => {
-    const activeFilters = getEventFilters();
-    const visibleEvents = state.events.filter((e) => eventMatchesFilters(e, activeFilters));
+  function exportSnapshotJson() {
     const payload = {
       exported_at: new Date().toISOString(),
-      window_sec: state.windowSec,
-      active_filters: activeFilters,
-      latest: state.latest,
-      history_points: state.history.length,
-      history: state.history,
-      events: visibleEvents.slice(0, 250),
+      blueprint: state.blueprint,
+      blueprint_meta: state.blueprintMeta,
+      telemetry: state.latest,
     };
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `sentinel-console-report-${Date.now()}.json`;
+    a.download = `fritshield-genui-${Date.now()}.json`;
     a.click();
     URL.revokeObjectURL(url);
-    toast("Exported local telemetry JSON report.");
-  });
-
-  ["filter-source", "filter-category", "filter-severity", "filter-window"].forEach((id) => {
-    const el = document.getElementById(id);
-    if (el) {
-      el.addEventListener("change", () => {
-        renderEvents();
-        loadFilteredEvents();
-      });
-    }
-  });
-
-  const searchInput = document.getElementById("filter-search");
-  if (searchInput) {
-    searchInput.addEventListener("input", () => {
-      renderEvents();
-      if (state.searchDebounceTimer) clearTimeout(state.searchDebounceTimer);
-      state.searchDebounceTimer = setTimeout(() => {
-        loadFilteredEvents();
-      }, 200);
-    });
-    searchInput.addEventListener("change", () => {
-      if (state.searchDebounceTimer) clearTimeout(state.searchDebounceTimer);
-      loadFilteredEvents();
-    });
+    toast("Exported HUD blueprint + live telemetry JSON.");
   }
 
-  const resetFilterBtn = document.getElementById("filter-reset");
-  if (resetFilterBtn) {
-    resetFilterBtn.addEventListener("click", () => {
-      ["filter-source", "filter-category", "filter-severity", "filter-window"].forEach((id) => {
-        const el = document.getElementById(id);
-        if (el) el.value = "all";
-      });
-      const qEl = document.getElementById("filter-search");
-      if (qEl) qEl.value = "";
-      loadFilteredEvents();
-    });
+  // ---------- Ollama GenUI Interactions ----------
+  function setMode(mode) {
+    state.mode = mode === "refine" ? "refine" : "new";
+    document.getElementById("mode-new-btn")?.classList.toggle("active", state.mode === "new");
+    document.getElementById("mode-refine-btn")?.classList.toggle("active", state.mode === "refine");
   }
 
-  const closeModal = () => {
-    state.pendingAction = null;
-    document.getElementById("confirm-modal").classList.add("hidden");
-  };
-  document.getElementById("modal-close").addEventListener("click", closeModal);
-  document.getElementById("modal-cancel").addEventListener("click", closeModal);
-  document.getElementById("modal-confirm").addEventListener("click", () => {
-    const act = state.pendingAction;
-    closeModal();
-    if (act) executeAction(act);
-  });
+  function renderPresetChips() {
+    const wrap = document.getElementById("genui-presets");
+    if (!wrap) return;
+    wrap.innerHTML = state.presets
+      .map(
+        (p) =>
+          `<button type="button" class="genui-chip${state.activePresetId === p.preset_id ? " active" : ""}" data-preset="${esc(p.preset_id)}" title="${esc(p.description)}">${esc(p.label)}</button>`
+      )
+      .join("");
+  }
 
-  document.getElementById("cooldown-btn").addEventListener("click", openCooldownModal);
-  document.getElementById("monitor-toggle-btn").addEventListener("click", () => openMonitorModal());
-  document.getElementById("banner-resume-btn").addEventListener("click", (ev) => {
-    applyMonitorMode("resume", "auto", ev.currentTarget);
-  });
-  document.getElementById("monitor-modal-close").addEventListener("click", closeMonitorModal);
-  document.getElementById("monitor-cancel-btn").addEventListener("click", closeMonitorModal);
-  document.getElementById("monitor-apply-btn").addEventListener("click", () => applyMonitorMode());
-  document.getElementById("monitor-tab-pause").addEventListener("click", () => setMonitorModalMode("pause"));
-  document.getElementById("monitor-tab-resume").addEventListener("click", () => setMonitorModalMode("resume"));
-  ["monitor-opt-healer", "monitor-opt-website", "monitor-opt-ollama", "monitor-opt-clamav"].forEach((id) => {
-    document.getElementById(id).addEventListener("change", refreshMonitorModalPreview);
-  });
-  document.getElementById("cooldown-modal-close").addEventListener("click", closeCooldownModal);
-  document.getElementById("cooldown-cancel-btn").addEventListener("click", closeCooldownModal);
-  document.getElementById("cooldown-apply-btn").addEventListener("click", applyCooldownSettings);
-  document.getElementById("cooldown-enabled-input").addEventListener("change", refreshCooldownModalPreview);
-  document.getElementById("cooldown-duration-val").addEventListener("input", refreshCooldownModalPreview);
-  document.getElementById("cooldown-duration-unit").addEventListener("change", refreshCooldownModalPreview);
-  document.querySelectorAll(".preset-chip").forEach((chip) => {
-    chip.addEventListener("click", () => {
-      const secs = Number(chip.getAttribute("data-seconds") || 0);
-      setCooldownModalDurationFromSeconds(secs);
-      refreshCooldownModalPreview();
-    });
-  });
-
-  document.addEventListener("keydown", (ev) => {
-    if (ev.key === "Escape") {
-      closeModal();
-      closeCooldownModal();
-      closeMonitorModal();
+  function renderWorkspacesSelect() {
+    const sel = document.getElementById("genui-workspaces-select");
+    const delBtn = document.getElementById("genui-delete-ws-btn");
+    if (!sel) return;
+    const prevVal = sel.value;
+    sel.innerHTML =
+      `<option value="">Saved Views (${state.workspaces.length})</option>` +
+      state.workspaces.map((w) => `<option value="${esc(w.id)}">${esc(w.name)}</option>`).join("");
+    if (state.workspaces.some((w) => w.id === prevVal)) {
+      sel.value = prevVal;
     }
-  });
+    if (delBtn) delBtn.classList.toggle("hidden", !sel.value);
+  }
 
-  ["chart-cpu", "chart-mem", "chart-io", "chart-pulse"].forEach(wireChartHover);
-  window.addEventListener("resize", renderAllCharts);
+  async function refreshOllamaModels() {
+    try {
+      const info = await apiGet("/api/v1/genui/models");
+      state.ollamaInfo = info;
+      const badge = document.getElementById("ollama-genui-badge");
+      if (badge) {
+        badge.innerHTML = info.reachable
+          ? `<span class="dot"></span>OLLAMA READY (${(info.installed || []).length})`
+          : `<span class="dot"></span>OLLAMA OFFLINE`;
+        badge.className = `pill ${info.reachable ? "pill-genui" : "pill-warn"}`;
+      }
+      const sel = document.getElementById("genui-model-select");
+      if (sel && info.installed && info.installed.length) {
+        const cur = sel.value;
+        const runSet = new Set((info.running || []).map((m) => m.name));
+        sel.innerHTML = info.installed
+          .map((m) => {
+            const tag = runSet.has(m.name) ? " ●" : "";
+            const sz = m.parameter_size ? ` (${m.parameter_size})` : "";
+            return `<option value="${esc(m.name)}">${esc(m.name)}${esc(sz)}${tag}</option>`;
+          })
+          .join("");
+        if (info.installed.some((m) => m.name === cur)) {
+          sel.value = cur;
+        } else if (info.default_model) {
+          sel.value = info.default_model;
+        }
+      }
+    } catch (_e) {}
+  }
 
-  loadInitialData().then(() => {
+  async function triggerGenerate(autoCompose = false) {
+    if (state.generating) return;
+    const promptInput = document.getElementById("genui-prompt");
+    const prompt = (promptInput ? promptInput.value : "").trim();
+    if (!autoCompose && !prompt) {
+      toast("Describe the HUD you want Ollama to build, or click Auto-Compose.", true);
+      promptInput?.focus();
+      return;
+    }
+    const model = document.getElementById("genui-model-select")?.value || state.ollamaInfo.default_model;
+    const think = Boolean(document.getElementById("genui-think-input")?.checked);
+
+    state.generating = true;
+    const genBtn = document.getElementById("genui-generate-btn");
+    const autoBtn = document.getElementById("genui-auto-btn");
+    const loadBar = document.getElementById("genui-loading-bar");
+    const loadTxt = document.getElementById("genui-loading-text");
+    if (genBtn) genBtn.disabled = true;
+    if (autoBtn) autoBtn.disabled = true;
+    if (loadBar) loadBar.classList.remove("hidden");
+
+    const started = performance.now();
+    const verb = autoCompose ? "analyzing live telemetry & auto-composing" : state.mode === "refine" ? "refining your HUD" : "composing a live HUD";
+    clearInterval(state.genTimer);
+    state.genTimer = setInterval(() => {
+      const sec = ((performance.now() - started) / 1000).toFixed(1);
+      if (loadTxt) loadTxt.textContent = `Local Ollama (${model}${think ? " + Deep Think" : ""}) is ${verb}... ${sec}s`;
+    }, 100);
+
+    try {
+      const res = await apiPost("/api/v1/genui/generate", {
+        prompt,
+        model,
+        mode: autoCompose ? "new" : state.mode,
+        think,
+        auto_compose: autoCompose,
+        current_blueprint: state.mode === "refine" && !autoCompose ? state.blueprint : null,
+      });
+      state.activePresetId = "";
+      applyBlueprint(res.blueprint, {
+        source: "ollama",
+        model: res.meta?.model || model,
+        elapsed_ms: res.meta?.elapsed_ms || Math.round(performance.now() - started),
+        prompt: res.meta?.prompt || prompt,
+        thinking_preview: res.meta?.thinking_preview || "",
+      });
+      toast(`HUD composed by ${res.meta?.model || model} in ${((res.meta?.elapsed_ms || 0) / 1000).toFixed(1)}s`);
+      // After generating a layout, default to Refine so conversational iteration is effortless!
+      setMode("refine");
+    } catch (err) {
+      toast(`Ollama GenUI failed: ${err.message}`, true);
+    } finally {
+      state.generating = false;
+      clearInterval(state.genTimer);
+      if (genBtn) genBtn.disabled = false;
+      if (autoBtn) autoBtn.disabled = false;
+      if (loadBar) loadBar.classList.add("hidden");
+    }
+  }
+
+  // ---------- Blueprint Inspector Modal ----------
+  function openInspectorModal() {
+    const modal = document.getElementById("inspector-modal");
+    const ta = document.getElementById("inspector-json");
+    const thinkBox = document.getElementById("inspector-thinking-box");
+    const thinkTxt = document.getElementById("inspector-thinking-text");
+    if (ta) ta.value = JSON.stringify(state.blueprint || {}, null, 2);
+    if (thinkBox && thinkTxt) {
+      if (state.blueprintMeta.thinking_preview) {
+        thinkTxt.textContent = state.blueprintMeta.thinking_preview;
+        thinkBox.classList.remove("hidden");
+      } else {
+        thinkBox.classList.add("hidden");
+      }
+    }
+    modal?.classList.remove("hidden");
+  }
+
+  async function applyInspectorJson() {
+    const ta = document.getElementById("inspector-json");
+    let parsed;
+    try {
+      parsed = JSON.parse(ta.value);
+    } catch (err) {
+      toast(`Invalid JSON: ${err.message}`, true);
+      return;
+    }
+    try {
+      const res = await apiPost("/api/v1/genui/validate", { blueprint: parsed });
+      state.activePresetId = "";
+      applyBlueprint(res.blueprint, { source: "edited" });
+      document.getElementById("inspector-modal")?.classList.add("hidden");
+      toast("Applied validated Blueprint JSON.");
+    } catch (err) {
+      toast(`Validation error: ${err.message}`, true);
+    }
+  }
+
+  // ---------- Command Deck Launching ----------
+  function triggerActionById(actionId) {
+    const act = state.actions.find((a) => a.id === actionId);
+    if (!act) {
+      toast(`Action '${actionId}' not found.`, true);
+      return;
+    }
+    if (act.confirm) {
+      state.pendingAction = act;
+      document.getElementById("modal-title").textContent = `Confirm: ${act.label}`;
+      document.getElementById("modal-desc").textContent = act.description;
+      document.getElementById("modal-cmd").textContent = act.command;
+      document.getElementById("confirm-modal").classList.remove("hidden");
+    } else {
+      executeAction(act);
+    }
+  }
+
+  async function executeAction(act) {
+    try {
+      const res = await apiPost(`/api/v1/actions/${encodeURIComponent(act.id)}/launch`, {});
+      toast(`Launched ${act.label} in ${res.terminal || "terminal"}.`);
+    } catch (err) {
+      toast(`Launch failed: ${err.message}`, true);
+    }
+  }
+
+  // ---------- Cooldown & Game Mode Modals ----------
+  function computeCooldownSeconds() {
+    const val = Math.max(0, Math.round(Number(document.getElementById("cooldown-duration-val")?.value) || 0));
+    const unit = document.getElementById("cooldown-duration-unit")?.value || "hours";
+    const mult = unit === "hours" ? 3600 : unit === "minutes" ? 60 : 1;
+    return Math.min(604800, val * mult);
+  }
+
+  async function refreshCooldownPreview() {
+    const enabled = Boolean(document.getElementById("cooldown-enabled-input")?.checked);
+    const secs = computeCooldownSeconds();
+    const calc = document.getElementById("cooldown-calc-label");
+    if (calc) calc.textContent = `= ${secs.toLocaleString()}s (${fmtDuration(secs)})`;
+    document.getElementById("cooldown-time-box")?.classList.toggle("dimmed", !enabled);
+    try {
+      const res = await apiPost("/api/v1/ai-advisor/cooldown", { enabled, seconds: secs, dry_run: true });
+      document.getElementById("cooldown-cmd-preview").textContent = res.command || "";
+    } catch (err) {
+      document.getElementById("cooldown-cmd-preview").textContent = `Error: ${err.message}`;
+    }
+  }
+
+  function openCooldownModal() {
+    const cd = state.aiCooldown || {};
+    const pill = document.getElementById("cooldown-live-pill");
+    if (pill) {
+      pill.textContent = cd.known ? (cd.enabled ? `LIVE: ON (${fmtDuration(cd.seconds)})` : "LIVE: OFF") : "LIVE: UNKNOWN";
+    }
+    const chk = document.getElementById("cooldown-enabled-input");
+    if (chk) chk.checked = Boolean(cd.enabled);
+    const secs = cd.seconds != null ? cd.seconds : 21600;
+    const valEl = document.getElementById("cooldown-duration-val");
+    const unitEl = document.getElementById("cooldown-duration-unit");
+    if (secs % 3600 === 0 && secs > 0) {
+      valEl.value = String(secs / 3600);
+      unitEl.value = "hours";
+    } else if (secs % 60 === 0 && secs > 0) {
+      valEl.value = String(secs / 60);
+      unitEl.value = "minutes";
+    } else {
+      valEl.value = String(secs);
+      unitEl.value = "seconds";
+    }
+    document.getElementById("cooldown-modal").classList.remove("hidden");
+    refreshCooldownPreview();
+  }
+
+  async function refreshMonitorPreview() {
+    const mode = state.monitorModalMode;
+    const payload = {
+      healer: Boolean(document.getElementById("monitor-opt-healer")?.checked),
+      website: Boolean(document.getElementById("monitor-opt-website")?.checked),
+      ollama: Boolean(document.getElementById("monitor-opt-ollama")?.checked),
+      clamav: Boolean(document.getElementById("monitor-opt-clamav")?.checked),
+      dry_run: true,
+    };
+    try {
+      const res = await apiPost(`/api/v1/monitoring/${mode}`, payload);
+      document.getElementById("monitor-cmd-preview").textContent = res.command || "";
+    } catch (err) {
+      document.getElementById("monitor-cmd-preview").textContent = err.message;
+    }
+  }
+
+  function openMonitorModal(forceMode) {
+    const m = state.monitoring || {};
+    state.monitorModalMode = forceMode || (m.paused ? "resume" : "pause");
+    document.getElementById("monitor-tab-pause").classList.toggle("active", state.monitorModalMode === "pause");
+    document.getElementById("monitor-tab-resume").classList.toggle("active", state.monitorModalMode === "resume");
+    const applyBtn = document.getElementById("monitor-apply-btn");
+    applyBtn.textContent = state.monitorModalMode === "pause" ? "Pause Sentinel →" : "Resume Protection →";
+    applyBtn.className = `ctrl-btn ${state.monitorModalMode === "pause" ? "btn-pause-action" : "btn-resume"}`;
+
+    const units = m.units || {};
+    ["healer", "website", "ollama", "clamav"].forEach((k) => {
+      const badge = document.getElementById(`unit-badge-${k}`);
+      const u = units[k];
+      if (badge && u) {
+        badge.textContent = u.active_state || "--";
+        badge.className = `unit-state-tag ${u.active ? "active" : "stopped"}`;
+      }
+    });
+    document.getElementById("monitor-modal").classList.remove("hidden");
+    refreshMonitorPreview();
+  }
+
+  // ---------- SSE Live Stream ----------
+  function connectSSE() {
+    if (state.sse) state.sse.close();
+    const badge = document.getElementById("stream-badge");
+    const es = new EventSource("/api/v1/stream");
+    state.sse = es;
+
+    es.onopen = () => {
+      if (badge) {
+        badge.className = "pill pill-live";
+        badge.innerHTML = `<span class="dot"></span>LIVE`;
+      }
+    };
+
+    es.addEventListener("telemetry", (ev) => {
+      if (state.paused) return;
+      try {
+        const snap = JSON.parse(ev.data);
+        state.latest = snap;
+        const gpu = snap.gpu || {};
+        const pulse = snap.pulse || {};
+        state.history.push({
+          ts: snap.ts,
+          cpu_pct: snap.cpu?.percent,
+          load_1m: snap.cpu?.load_1m,
+          mem_pct: snap.memory?.percent,
+          swap_pct: snap.memory?.swap_percent,
+          disk_pct: snap.disk?.percent,
+          disk_read_kbs: snap.disk?.read_kbs,
+          disk_write_kbs: snap.disk?.write_kbs,
+          net_rx_kbs: snap.network?.rx_kbs,
+          net_tx_kbs: snap.network?.tx_kbs,
+          gpu_pct: gpu.utilization_pct,
+          gpu_mem_pct: gpu.memory_pct,
+          gpu_temp_c: gpu.temp_c,
+          cpu_temp_c: snap.cpu?.temp_c,
+          anomalies_seen: pulse.anomalies_seen || 0,
+          edr_events: pulse.edr_events || 0,
+          scans_seen: pulse.scans_seen || 0,
+        });
+        const cutoff = snap.ts - state.windowSec;
+        while (state.history.length > 420 || (state.history.length > 2 && state.history[0].ts < cutoff)) {
+          state.history.shift();
+        }
+        renderTopbarTelemetry(snap);
+        updateAllWidgets();
+      } catch (_e) {}
+    });
+
+    es.addEventListener("event", () => {
+      if (state.paused) return;
+      for (const inst of state.widgetInstances.values()) {
+        if (typeof inst.onEvent === "function") inst.onEvent();
+      }
+    });
+
+    es.onerror = () => {
+      if (badge) {
+        badge.className = "pill pill-warn";
+        badge.innerHTML = `<span class="dot"></span>RECONNECTING`;
+      }
+    };
+  }
+
+  // ---------- Wire All Static Controls ----------
+  function wireControls() {
+    document.querySelectorAll(".topbar-controls .window-group .seg-btn").forEach((btn) => {
+      btn.addEventListener("click", () => setTimeWindow(Number(btn.dataset.window)));
+    });
+    document.getElementById("pause-btn")?.addEventListener("click", toggleFeedPause);
+    document.getElementById("export-btn")?.addEventListener("click", exportSnapshotJson);
+    document.getElementById("inspector-btn")?.addEventListener("click", openInspectorModal);
+    document.getElementById("cooldown-btn")?.addEventListener("click", openCooldownModal);
+    document.getElementById("monitor-toggle-btn")?.addEventListener("click", () => openMonitorModal());
+    document.getElementById("banner-resume-btn")?.addEventListener("click", () => openMonitorModal("resume"));
+
+    // GenUI Studio
+    document.getElementById("genui-generate-btn")?.addEventListener("click", () => triggerGenerate(false));
+    document.getElementById("genui-auto-btn")?.addEventListener("click", () => triggerGenerate(true));
+    document.getElementById("genui-prompt")?.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        triggerGenerate(false);
+      }
+    });
+    document.getElementById("mode-new-btn")?.addEventListener("click", () => setMode("new"));
+    document.getElementById("mode-refine-btn")?.addEventListener("click", () => setMode("refine"));
+
+    // Keyboard shortcut `/` to focus prompt
+    document.addEventListener("keydown", (ev) => {
+      if (ev.key === "/" && !["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName)) {
+        ev.preventDefault();
+        document.getElementById("genui-prompt")?.focus();
+      }
+      if (ev.key === "Escape") {
+        document.querySelectorAll(".modal").forEach((m) => m.classList.add("hidden"));
+      }
+    });
+
+    // Presets click
+    document.getElementById("genui-presets")?.addEventListener("click", (ev) => {
+      const btn = ev.target.closest("[data-preset]");
+      if (!btn) return;
+      const p = state.presets.find((x) => x.preset_id === btn.dataset.preset);
+      if (p) {
+        state.activePresetId = p.preset_id;
+        applyBlueprint(p.blueprint, { source: "preset" });
+        setMode("refine");
+      }
+    });
+
+    // Undo / Redo
+    document.getElementById("genui-undo-btn")?.addEventListener("click", () => {
+      if (!state.undoStack.length) return;
+      state.redoStack.push({ blueprint: cloneBp(state.blueprint), meta: { ...state.blueprintMeta } });
+      const prev = state.undoStack.pop();
+      applyBlueprint(prev.blueprint, prev.meta, false);
+    });
+    document.getElementById("genui-redo-btn")?.addEventListener("click", () => {
+      if (!state.redoStack.length) return;
+      state.undoStack.push({ blueprint: cloneBp(state.blueprint), meta: { ...state.blueprintMeta } });
+      const next = state.redoStack.pop();
+      applyBlueprint(next.blueprint, next.meta, false);
+    });
+
+    // Workspaces save / load / delete
+    document.getElementById("genui-save-btn")?.addEventListener("click", () => {
+      const inp = document.getElementById("save-ws-name");
+      if (inp) inp.value = state.blueprint?.title || "Custom HUD";
+      document.getElementById("save-ws-modal")?.classList.remove("hidden");
+      inp?.focus();
+    });
+    document.getElementById("save-ws-close")?.addEventListener("click", () => document.getElementById("save-ws-modal").classList.add("hidden"));
+    document.getElementById("save-ws-cancel")?.addEventListener("click", () => document.getElementById("save-ws-modal").classList.add("hidden"));
+    document.getElementById("save-ws-confirm")?.addEventListener("click", async () => {
+      const name = document.getElementById("save-ws-name")?.value.trim();
+      if (!name) return;
+      try {
+        const res = await apiPost("/api/v1/genui/workspaces", {
+          name,
+          blueprint: state.blueprint,
+          prompt: state.blueprintMeta.prompt,
+          model: state.blueprintMeta.model,
+        });
+        state.workspaces.unshift(res.workspace);
+        renderWorkspacesSelect();
+        document.getElementById("save-ws-modal").classList.add("hidden");
+        toast(`Saved workspace "${name}".`);
+      } catch (err) {
+        toast(`Save failed: ${err.message}`, true);
+      }
+    });
+
+    document.getElementById("genui-workspaces-select")?.addEventListener("change", (ev) => {
+      const wid = ev.target.value;
+      document.getElementById("genui-delete-ws-btn")?.classList.toggle("hidden", !wid);
+      const ws = state.workspaces.find((w) => w.id === wid);
+      if (ws && ws.blueprint) {
+        state.activePresetId = "";
+        applyBlueprint(ws.blueprint, { source: "workspace", model: ws.model, prompt: ws.prompt });
+        toast(`Loaded workspace "${ws.name}".`);
+      }
+    });
+
+    document.getElementById("genui-delete-ws-btn")?.addEventListener("click", async () => {
+      const sel = document.getElementById("genui-workspaces-select");
+      const wid = sel?.value;
+      if (!wid) return;
+      try {
+        await apiPost(`/api/v1/genui/workspaces/${encodeURIComponent(wid)}/delete`, {});
+        state.workspaces = state.workspaces.filter((w) => w.id !== wid);
+        sel.value = "";
+        renderWorkspacesSelect();
+        toast("Deleted saved workspace.");
+      } catch (err) {
+        toast(`Delete failed: ${err.message}`, true);
+      }
+    });
+
+    // Inspector modal
+    document.getElementById("inspector-close")?.addEventListener("click", () => document.getElementById("inspector-modal").classList.add("hidden"));
+    document.getElementById("inspector-cancel-btn")?.addEventListener("click", () => document.getElementById("inspector-modal").classList.add("hidden"));
+    document.getElementById("inspector-apply-btn")?.addEventListener("click", applyInspectorJson);
+    document.getElementById("inspector-copy-btn")?.addEventListener("click", async () => {
+      const ta = document.getElementById("inspector-json");
+      try {
+        await navigator.clipboard.writeText(ta.value);
+        toast("Blueprint JSON copied to clipboard.");
+      } catch (_e) {
+        ta.select();
+        toast("Selected JSON — press Ctrl+C to copy.");
+      }
+    });
+
+    // Confirm action modal
+    document.getElementById("modal-close")?.addEventListener("click", () => document.getElementById("confirm-modal").classList.add("hidden"));
+    document.getElementById("modal-cancel")?.addEventListener("click", () => document.getElementById("confirm-modal").classList.add("hidden"));
+    document.getElementById("modal-confirm")?.addEventListener("click", () => {
+      const act = state.pendingAction;
+      document.getElementById("confirm-modal").classList.add("hidden");
+      if (act) executeAction(act);
+    });
+
+    // Cooldown modal
+    document.getElementById("cooldown-modal-close")?.addEventListener("click", () => document.getElementById("cooldown-modal").classList.add("hidden"));
+    document.getElementById("cooldown-cancel-btn")?.addEventListener("click", () => document.getElementById("cooldown-modal").classList.add("hidden"));
+    document.getElementById("cooldown-enabled-input")?.addEventListener("change", refreshCooldownPreview);
+    document.getElementById("cooldown-duration-val")?.addEventListener("input", refreshCooldownPreview);
+    document.getElementById("cooldown-duration-unit")?.addEventListener("change", refreshCooldownPreview);
+    document.querySelectorAll(".cooldown-presets .preset-chip").forEach((chip) => {
+      chip.addEventListener("click", () => {
+        const s = Number(chip.dataset.seconds);
+        const valEl = document.getElementById("cooldown-duration-val");
+        const unitEl = document.getElementById("cooldown-duration-unit");
+        if (s >= 3600 && s % 3600 === 0) {
+          valEl.value = String(s / 3600);
+          unitEl.value = "hours";
+        } else {
+          valEl.value = String(s / 60);
+          unitEl.value = "minutes";
+        }
+        refreshCooldownPreview();
+      });
+    });
+    document.getElementById("cooldown-apply-btn")?.addEventListener("click", async () => {
+      try {
+        await apiPost("/api/v1/ai-advisor/cooldown", {
+          enabled: Boolean(document.getElementById("cooldown-enabled-input").checked),
+          seconds: computeCooldownSeconds(),
+        });
+        document.getElementById("cooldown-modal").classList.add("hidden");
+        toast("Updated AI Advisor cooldown.");
+      } catch (err) {
+        toast(`Cooldown update failed: ${err.message}`, true);
+      }
+    });
+
+    // Monitor modal
+    document.getElementById("monitor-modal-close")?.addEventListener("click", () => document.getElementById("monitor-modal").classList.add("hidden"));
+    document.getElementById("monitor-cancel-btn")?.addEventListener("click", () => document.getElementById("monitor-modal").classList.add("hidden"));
+    document.getElementById("monitor-tab-pause")?.addEventListener("click", () => openMonitorModal("pause"));
+    document.getElementById("monitor-tab-resume")?.addEventListener("click", () => openMonitorModal("resume"));
+    ["monitor-opt-healer", "monitor-opt-website", "monitor-opt-ollama", "monitor-opt-clamav"].forEach((id) => {
+      document.getElementById(id)?.addEventListener("change", refreshMonitorPreview);
+    });
+    document.getElementById("monitor-apply-btn")?.addEventListener("click", async () => {
+      try {
+        await apiPost(`/api/v1/monitoring/${state.monitorModalMode}`, {
+          healer: Boolean(document.getElementById("monitor-opt-healer").checked),
+          website: Boolean(document.getElementById("monitor-opt-website").checked),
+          ollama: Boolean(document.getElementById("monitor-opt-ollama").checked),
+          clamav: Boolean(document.getElementById("monitor-opt-clamav").checked),
+        });
+        document.getElementById("monitor-modal").classList.add("hidden");
+        toast(`Sentinel monitoring ${state.monitorModalMode === "pause" ? "paused" : "resumed"}.`);
+      } catch (err) {
+        toast(`Monitoring action failed: ${err.message}`, true);
+      }
+    });
+
+    window.addEventListener("resize", () => updateAllWidgets());
+  }
+
+  // ---------- Bootstrap ----------
+  async function init() {
+    wireControls();
+    const [presetsData, actionsData, snapData, histData, wsData] = await Promise.all([
+      apiGet("/api/v1/genui/presets").catch(() => ({ presets: [] })),
+      apiGet("/api/v1/actions").catch(() => ({ actions: [] })),
+      apiGet("/api/v1/telemetry/current").catch(() => null),
+      apiGet(`/api/v1/telemetry/history?window=${state.windowSec}&max_points=360`).catch(() => ({ points: [] })),
+      apiGet("/api/v1/genui/workspaces").catch(() => ({ workspaces: [] })),
+    ]);
+
+    state.presets = presetsData.presets || [];
+    state.actions = actionsData.actions || [];
+    state.latest = snapData;
+    state.history = histData.points || [];
+    state.workspaces = wsData.workspaces || [];
+
+    renderWorkspacesSelect();
+    if (snapData) renderTopbarTelemetry(snapData);
+
+    const initial = state.presets.find((p) => p.preset_id === "full-overview") || state.presets[0];
+    if (initial) {
+      state.activePresetId = initial.preset_id;
+      applyBlueprint(initial.blueprint, { source: "preset" }, false);
+    }
+
+    refreshOllamaModels();
     connectSSE();
-    setInterval(pollFallbackTick, 2500);
-  });
+  }
+
+  init();
 })();

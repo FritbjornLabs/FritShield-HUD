@@ -5,14 +5,14 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="theme-color" content="#0e1622">
   <meta name="console-token" content="__CONSOLE_TOKEN__">
-  <title>FritShield HUD — Local Telemetry &amp; Security Command Deck</title>
+  <title>FritShield HUD — Local Ollama Generative Telemetry &amp; Security Command Deck</title>
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" type="image/svg+xml" href="icons/sentinel-console.svg">
   <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
   <link rel="apple-touch-icon" href="icons/icon-192.png">
   <link rel="stylesheet" href="styles.css">
 </head>
-<body>
+<body data-accent="cyan" data-density="comfortable">
   <header class="topbar">
     <div class="topbar-left">
       <div class="brand-mark" aria-hidden="true">FS</div>
@@ -20,9 +20,10 @@
         <div class="brand-row">
           <h1>FritShield HUD</h1>
           <span class="pill pill-lock" title="Strictly bound to loopback 127.0.0.1 with Host/Origin/Token enforcement">LOCAL-ONLY &bull; 127.0.0.1</span>
+          <span class="pill pill-genui" id="ollama-genui-badge" title="Local Ollama Generative UI engine status"><span class="dot"></span>OLLAMA GENUI</span>
           <span id="stream-badge" class="pill pill-live"><span class="dot"></span>CONNECTING</span>
         </div>
-        <div id="host-meta" class="host-meta">Initializing local telemetry stream...</div>
+        <div id="host-meta" class="host-meta">Initializing local telemetry &amp; Ollama generative engine...</div>
       </div>
     </div>
 
@@ -36,6 +37,7 @@
       <button id="monitor-toggle-btn" class="ctrl-btn ctrl-monitor is-active" type="button" title="Pause or resume FritShield AI (AutoHeal, WebShield &amp; Ollama) — Game Mode">Pause FritShield</button>
       <button id="cooldown-btn" class="ctrl-btn ctrl-cooldown" type="button" title="Toggle FritShield AI Advisor cooldown ON/OFF and set duration">AI Cooldown: --</button>
       <button id="pause-btn" class="ctrl-btn" type="button">Pause Feed</button>
+      <button id="inspector-btn" class="ctrl-btn ctrl-violet" type="button" title="Inspect or live-edit the current GenUI Blueprint JSON">Blueprint JSON</button>
       <button id="export-btn" class="ctrl-btn" type="button">Export JSON</button>
       <a class="ctrl-btn ctrl-link" href="/api/v1/openapi.json" target="_blank" rel="noopener">API Schema</a>
     </div>
@@ -54,297 +56,77 @@
   </div>
 
   <main class="dashboard">
-    <!-- Live KPI Strip -->
-    <section class="kpi-grid" aria-label="Live system measurements">
-      <article class="kpi-card">
-        <div class="kpi-head">
-          <span class="kpi-label">CPU &amp; Load</span>
-          <span id="kpi-cpu-temp" class="kpi-sub">-- &deg;C</span>
+    <!-- Generative UI Studio Composer -->
+    <section class="panel genui-studio" aria-label="Local Ollama Generative UI Composer">
+      <div class="genui-studio-top">
+        <div class="genui-prompt-wrap">
+          <span class="genui-prompt-icon" aria-hidden="true">&#10022;</span>
+          <input
+            id="genui-prompt"
+            type="text"
+            autocomplete="off"
+            placeholder="Describe the HUD you want Ollama to compose or refine... (Press / to focus)"
+            aria-label="Generative UI prompt"
+          >
+          <button id="genui-generate-btn" class="ctrl-btn btn-genui" type="button">Generate HUD</button>
         </div>
-        <div class="kpi-value" id="kpi-cpu">--%</div>
-        <div class="kpi-foot" id="kpi-load">Load: -- / -- / --</div>
-        <div class="core-bars" id="core-bars" aria-label="Per-core utilization"></div>
-      </article>
 
-      <article class="kpi-card">
-        <div class="kpi-head">
-          <span class="kpi-label">Memory &amp; Swap</span>
-          <span id="kpi-swap" class="kpi-sub">Swap: --%</span>
-        </div>
-        <div class="kpi-value" id="kpi-mem">--%</div>
-        <div class="kpi-foot" id="kpi-mem-detail">-- / -- GiB</div>
-        <div class="meter"><div id="meter-mem" class="meter-fill meter-cyan"></div></div>
-      </article>
-
-      <article class="kpi-card">
-        <div class="kpi-head">
-          <span class="kpi-label">GPU &amp; VRAM</span>
-          <span id="kpi-gpu-temp" class="kpi-sub">-- &deg;C</span>
-        </div>
-        <div class="kpi-value" id="kpi-gpu">N/A</div>
-        <div class="kpi-foot" id="kpi-gpu-detail">No NVIDIA GPU detected</div>
-        <div class="meter"><div id="meter-gpu" class="meter-fill meter-amber"></div></div>
-      </article>
-
-      <article class="kpi-card">
-        <div class="kpi-head">
-          <span class="kpi-label">Root Disk &amp; I/O</span>
-          <span id="kpi-disk-free" class="kpi-sub">-- GiB free</span>
-        </div>
-        <div class="kpi-value" id="kpi-disk">--%</div>
-        <div class="kpi-foot" id="kpi-disk-io">R: -- KB/s &bull; W: -- KB/s</div>
-        <div class="meter"><div id="meter-disk" class="meter-fill meter-emerald"></div></div>
-      </article>
-
-      <article class="kpi-card">
-        <div class="kpi-head">
-          <span class="kpi-label">Network Throughput</span>
-          <span id="kpi-net-ifaces" class="kpi-sub">-- ifaces</span>
-        </div>
-        <div class="kpi-value" id="kpi-net">-- KB/s</div>
-        <div class="kpi-foot" id="kpi-net-detail">RX: -- &bull; TX: --</div>
-        <div class="net-split" id="kpi-net-totals">Total RX/TX: --</div>
-      </article>
-
-      <article class="kpi-card kpi-sentinel">
-        <div class="kpi-head">
-          <span class="kpi-label">Sentinel Posture</span>
-          <span id="kpi-bridge-tag" class="kpi-sub">Bridge: Off</span>
-        </div>
-        <div class="kpi-value" id="kpi-sentinel-state">--</div>
-        <div class="kpi-foot" id="kpi-website-state">Website Sentinel: --</div>
-        <div class="kpi-foot" id="kpi-events-1h">Events (1h): --</div>
-      </article>
-    </section>
-
-    <!-- Live Timeline Charts -->
-    <section class="charts-grid" aria-label="Time-series telemetry graphs">
-      <article class="panel chart-panel">
-        <div class="panel-head">
-          <div>
-            <h2>CPU Utilization &amp; Thermal Timeline</h2>
-            <div class="legend">
-              <span class="leg"><i class="sw sw-cyan"></i>CPU %</span>
-              <span class="leg"><i class="sw sw-amber"></i>CPU Temp &deg;C</span>
-              <span class="leg"><i class="sw sw-violet"></i>GPU Temp &deg;C</span>
-            </div>
+        <div class="genui-studio-controls">
+          <div class="window-group genui-mode-group" role="group" aria-label="Generation mode">
+            <button id="mode-new-btn" class="seg-btn active" type="button" data-mode="new" title="Compose a fresh HUD layout from scratch">New</button>
+            <button id="mode-refine-btn" class="seg-btn" type="button" data-mode="refine" title="Modify the currently displayed HUD layout conversationally">Refine</button>
           </div>
-          <div class="chart-stats" id="stats-cpu">--</div>
-        </div>
-        <div class="canvas-wrap">
-          <canvas id="chart-cpu"></canvas>
-          <div class="chart-tooltip" id="tip-cpu"></div>
-        </div>
-      </article>
 
-      <article class="panel chart-panel">
-        <div class="panel-head">
-          <div>
-            <h2>Memory &amp; GPU Timeline</h2>
-            <div class="legend">
-              <span class="leg"><i class="sw sw-emerald"></i>RAM %</span>
-              <span class="leg"><i class="sw sw-amber"></i>GPU Util %</span>
-              <span class="leg"><i class="sw sw-rose"></i>VRAM %</span>
-            </div>
-          </div>
-          <div class="chart-stats" id="stats-mem">--</div>
-        </div>
-        <div class="canvas-wrap">
-          <canvas id="chart-mem"></canvas>
-          <div class="chart-tooltip" id="tip-mem"></div>
-        </div>
-      </article>
+          <select id="genui-model-select" class="genui-select" aria-label="Local Ollama model" title="Choose which local Ollama model composes the HUD">
+            <option value="gemma4-fast:latest">gemma4-fast:latest</option>
+          </select>
 
-      <article class="panel chart-panel">
-        <div class="panel-head">
-          <div>
-            <h2>Network &amp; Disk I/O Timeline</h2>
-            <div class="legend">
-              <span class="leg"><i class="sw sw-cyan"></i>Net RX</span>
-              <span class="leg"><i class="sw sw-violet"></i>Net TX</span>
-              <span class="leg"><i class="sw sw-emerald"></i>Disk R</span>
-              <span class="leg"><i class="sw sw-amber"></i>Disk W</span>
-            </div>
-          </div>
-          <div class="chart-stats" id="stats-io">--</div>
-        </div>
-        <div class="canvas-wrap">
-          <canvas id="chart-io"></canvas>
-          <div class="chart-tooltip" id="tip-io"></div>
-        </div>
-      </article>
+          <label class="genui-think-toggle" title="Enable Gemma 4 deep reasoning before emitting JSON (slower, deeper analysis)">
+            <input id="genui-think-input" type="checkbox">
+            <span>Deep Think</span>
+          </label>
 
-      <article class="panel chart-panel">
-        <div class="panel-head">
-          <div>
-            <h2>Sentinel Activity &amp; Anomaly Pulse</h2>
-            <div class="legend">
-              <span class="leg"><i class="sw sw-emerald"></i>Scans</span>
-              <span class="leg"><i class="sw sw-amber"></i>EDR Triggers</span>
-              <span class="leg"><i class="sw sw-rose"></i>Anomalies</span>
-            </div>
-          </div>
-          <div class="chart-stats" id="stats-pulse">--</div>
-        </div>
-        <div class="canvas-wrap">
-          <canvas id="chart-pulse"></canvas>
-          <div class="chart-tooltip" id="tip-pulse"></div>
-        </div>
-      </article>
-    </section>
-
-    <!-- Main Operational Split -->
-    <section class="workspace-grid">
-      <!-- Left: Running Reports + Services + Processes -->
-      <div class="workspace-left">
-        <article class="panel feed-panel">
-          <div class="panel-head feed-head">
-            <div>
-              <h2>Running Activity &amp; Report Stream</h2>
-              <div class="panel-sub">Real-time parsed feed from <code>sentinel-healer</code>, <code>website-sentinel</code>, <code>ollama</code>, and operator launches</div>
-            </div>
-            <div class="feed-head-meta">
-              <span id="feed-count" class="pill pill-muted">-- events</span>
-              <button id="filter-reset" class="ctrl-btn feed-reset-btn hidden" type="button" title="Clear all active report stream filters">Reset Filters</button>
-            </div>
-          </div>
-          <div class="feed-controls" role="region" aria-label="Activity stream filters">
-            <select id="filter-source" aria-label="Filter by source or AI engine" title="Filter by service source, AI engine, or escalations">
-              <option value="all">All Sources &amp; AI</option>
-              <optgroup label="AI Models &amp; Escalations">
-                <option value="agent-escalations">Agent Escalations</option>
-                <option value="gemini">Gemini (Cloud AI)</option>
-                <option value="gemma">Gemma (Local AI)</option>
-                <option value="ollama">Ollama Engine</option>
-                <option value="ai-advisor">AI Advisor (All)</option>
-                <option value="knowledge-gap">Knowledge Gaps &amp; Drills</option>
-              </optgroup>
-              <optgroup label="Core Services">
-                <option value="sentinel-healer">Sentinel Healer</option>
-                <option value="website-sentinel">Website Sentinel</option>
-                <option value="actions">Operator Actions</option>
-              </optgroup>
-            </select>
-            <select id="filter-category" aria-label="Filter by subsystem or category" title="Filter by security subsystem or event category">
-              <option value="all">All Categories</option>
-              <optgroup label="AI &amp; Autonomous Triage">
-                <option value="escalation">Agent &amp; Cloud Escalations</option>
-                <option value="ai_advisor">AI Advisor Diagnoses</option>
-                <option value="knowledge_gap">Knowledge Gaps &amp; Drills</option>
-                <option value="ollama_engine">Ollama Inference &amp; Models</option>
-              </optgroup>
-              <optgroup label="Security &amp; Detection">
-                <option value="edr">Kernel EDR (inotify / auditd)</option>
-                <option value="anomaly">Anomalies Detected</option>
-                <option value="remediation">Remediations &amp; Quarantine</option>
-                <option value="website">Website Integrity (SFTP)</option>
-                <option value="usb">USBGuard &amp; Peripherals</option>
-                <option value="network">Network, Ports &amp; Firewall</option>
-                <option value="malware">ClamAV &amp; Malware</option>
-                <option value="vault_ledger">Vault &amp; Forensic Ledger</option>
-              </optgroup>
-              <optgroup label="Operations &amp; Lifecycle">
-                <option value="scan">Host Sweeps &amp; Scans</option>
-                <option value="alerting">Off-Box Alerting</option>
-                <option value="lifecycle">Daemon &amp; Game Mode</option>
-                <option value="operator">Operator Launches</option>
-                <option value="issues">Warnings &amp; Errors Only</option>
-              </optgroup>
-            </select>
-            <select id="filter-severity" aria-label="Filter by severity level" title="Filter by severity or priority level">
-              <option value="all">All Levels</option>
-              <option value="alert">Alert (Critical / Error)</option>
-              <option value="warn_alert">Warn + Alert (Actionable)</option>
-              <option value="warn">Warn (Suspicious / Escalated)</option>
-              <option value="info">Info (Operational)</option>
-              <option value="ok">OK (Nominal / Completed)</option>
-              <option value="non_ok">Hide Routine OK</option>
-            </select>
-            <select id="filter-window" aria-label="Filter by time window" title="Filter events by time range">
-              <option value="all">All Stored</option>
-              <option value="900">Last 15m</option>
-              <option value="3600">Last 1h</option>
-              <option value="21600">Last 6h</option>
-              <option value="86400">Last 24h</option>
-              <option value="172800">Last 48h</option>
-            </select>
-            <input id="filter-search" type="search" placeholder="Search model, code, path, PID..." aria-label="Search reports">
-          </div>
-          <div id="event-feed" class="event-feed" role="log" aria-live="polite"></div>
-        </article>
-
-        <!-- Self-Improving AI & Knowledge-Gap Loop Panel (Required + Optional Metrics) -->
-        <article class="panel knowledge-panel">
-          <div class="panel-head">
-            <div>
-              <h2>Self-Improving AI &amp; Knowledge-Gap Loop</h2>
-              <div class="panel-sub">Gemma 4 Knowledgebank, drill benchmarks &amp; automatic Agent/Cloud escalation metrics</div>
-            </div>
-            <div class="kl-head-controls">
-              <button id="kl-optional-toggle" class="ctrl-btn kl-toggle-btn" type="button" aria-expanded="true">Optional Metrics: ON</button>
-              <span id="kl-status-pill" class="pill pill-muted">LOADING</span>
-            </div>
-          </div>
-          <div id="knowledge-loop-body" class="kl-body"></div>
-        </article>
-
-        <div class="sub-grid">
-          <article class="panel">
-            <div class="panel-head">
-              <h2>Daemon &amp; Timer Health</h2>
-              <span id="ollama-pill" class="pill pill-muted">Ollama: --</span>
-            </div>
-            <div id="service-list" class="service-list"></div>
-            <div id="ollama-models" class="ollama-models"></div>
-          </article>
-
-          <article class="panel">
-            <div class="panel-head">
-              <h2>Top Host Processes</h2>
-              <span class="panel-sub">Sorted by CPU %</span>
-            </div>
-            <div class="table-scroll">
-              <table class="proc-table">
-                <thead>
-                  <tr>
-                    <th>PID</th>
-                    <th>Command</th>
-                    <th>User</th>
-                    <th>CPU</th>
-                    <th>MEM</th>
-                  </tr>
-                </thead>
-                <tbody id="proc-tbody"></tbody>
-              </table>
-            </div>
-          </article>
+          <button id="genui-auto-btn" class="ctrl-btn ctrl-auto" type="button" title="Let local Ollama inspect live telemetry right now and design the optimal HUD">Auto-Compose</button>
         </div>
       </div>
 
-      <!-- Right: Terminal Command Deck + Optional Deep Bridge -->
-      <div class="workspace-right">
-        <article class="panel command-panel">
-          <div class="panel-head">
-            <div>
-              <h2>Terminal Command Deck</h2>
-              <div class="panel-sub">Click any button to launch a local desktop terminal running that script</div>
-            </div>
-          </div>
-          <div id="action-deck" class="action-deck"></div>
-        </article>
+      <div class="genui-studio-bar">
+        <div class="genui-presets-wrap">
+          <span class="genui-bar-label">Presets:</span>
+          <div id="genui-presets" class="genui-chip-row" role="group" aria-label="Instant HUD presets"></div>
+        </div>
 
-        <article class="panel bridge-panel">
-          <div class="panel-head">
-            <div>
-              <h2>Deep Sentinel Stack Bridge</h2>
-              <div class="panel-sub">Root-protected vault, ledger &amp; AI advisor telemetry (zero changes to sentinel-stack)</div>
-            </div>
-            <span id="bridge-status-pill" class="pill pill-muted">NOT CONNECTED</span>
+        <div class="genui-history-wrap">
+          <button id="genui-undo-btn" class="ctrl-btn ctrl-mini" type="button" disabled title="Undo previous HUD layout">&larr; Undo</button>
+          <button id="genui-redo-btn" class="ctrl-btn ctrl-mini" type="button" disabled title="Redo HUD layout">Redo &rarr;</button>
+          <button id="genui-save-btn" class="ctrl-btn ctrl-mini" type="button" title="Save current generated HUD locally">Save View</button>
+          <select id="genui-workspaces-select" class="genui-select genui-select-sm" aria-label="Saved workspaces">
+            <option value="">Saved Views (0)</option>
+          </select>
+          <button id="genui-delete-ws-btn" class="ctrl-btn ctrl-mini hidden" type="button" title="Delete selected saved workspace">&times;</button>
+        </div>
+      </div>
+
+      <!-- Active Workspace Header & AI Status -->
+      <div id="genui-status-strip" class="genui-status-strip">
+        <div class="genui-ws-title-group">
+          <div class="genui-ws-title-row">
+            <h2 id="genui-active-title">FritShield Full Operations HUD</h2>
+            <span id="genui-meta-pill" class="pill pill-muted">PRESET &bull; LIVE BOUND</span>
           </div>
-          <div id="bridge-body" class="bridge-body"></div>
-        </article>
+          <div id="genui-active-rationale" class="genui-rationale">Full-spectrum FritShield HUD layout synthesized as live-bound generative widgets.</div>
+        </div>
+        <div id="genui-followups" class="genui-followups" aria-label="Suggested next refinements"></div>
+      </div>
+
+      <div id="genui-loading-bar" class="genui-loading-bar hidden" role="status" aria-live="polite">
+        <div class="genui-spinner"></div>
+        <span id="genui-loading-text">Local Ollama is composing your live HUD blueprint...</span>
       </div>
     </section>
+
+    <!-- Dynamic 12-Column Live-Bound Generative UI Canvas -->
+    <section id="genui-grid" class="genui-grid" aria-label="Generated live telemetry workspace"></section>
 
     <footer class="panel console-disclaimer" aria-label="Third-Party Non-Affiliation and Disclaimer">
       <h2>Third-Party Non-Affiliation &amp; Disclaimer</h2>
@@ -362,6 +144,121 @@
       </p>
     </footer>
   </main>
+
+  <!-- Reusable Full Technician Triage Filter Bar Template for Live Event Feed Widgets -->
+  <template id="event-feed-filters-tpl">
+    <div class="feed-head-meta" style="margin-bottom:0.4rem">
+      <span class="pill pill-muted" data-role="count">-- events</span>
+      <button id="filter-reset" data-f="reset" class="ctrl-btn feed-reset-btn hidden" type="button" title="Clear all active report stream filters">Reset Filters</button>
+    </div>
+    <div class="feed-controls" role="region" aria-label="Activity stream filters" style="margin-bottom:0.5rem">
+      <select id="filter-source" data-f="source" aria-label="Filter by source or AI engine" title="Filter by service source, AI engine, or escalations">
+        <option value="all">All Sources &amp; AI</option>
+        <optgroup label="AI Models &amp; Escalations">
+          <option value="agent-escalations">Agent Escalations</option>
+          <option value="gemini">Gemini (Cloud AI)</option>
+          <option value="gemma">Gemma (Local AI)</option>
+          <option value="ollama">Ollama Engine</option>
+          <option value="ai-advisor">AI Advisor (All)</option>
+          <option value="knowledge-gap">Knowledge Gaps &amp; Drills</option>
+        </optgroup>
+        <optgroup label="Core Services">
+          <option value="sentinel-healer">Sentinel Healer</option>
+          <option value="website-sentinel">Website Sentinel</option>
+          <option value="actions">Operator Actions</option>
+        </optgroup>
+      </select>
+      <select id="filter-category" data-f="category" aria-label="Filter by subsystem or category" title="Filter by security subsystem or event category">
+        <option value="all">All Categories</option>
+        <optgroup label="AI &amp; Autonomous Triage">
+          <option value="escalation">Agent &amp; Cloud Escalations</option>
+          <option value="ai_advisor">AI Advisor Diagnoses</option>
+          <option value="knowledge_gap">Knowledge Gaps &amp; Drills</option>
+          <option value="ollama_engine">Ollama Inference &amp; Models</option>
+        </optgroup>
+        <optgroup label="Security &amp; Detection">
+          <option value="edr">Kernel EDR (inotify / auditd)</option>
+          <option value="anomaly">Anomalies Detected</option>
+          <option value="remediation">Remediations &amp; Quarantine</option>
+          <option value="website">Website Integrity (SFTP)</option>
+          <option value="usb">USBGuard &amp; Peripherals</option>
+          <option value="network">Network, Ports &amp; Firewall</option>
+          <option value="malware">ClamAV &amp; Malware</option>
+          <option value="vault_ledger">Vault &amp; Forensic Ledger</option>
+        </optgroup>
+        <optgroup label="Operations &amp; Lifecycle">
+          <option value="scan">Host Sweeps &amp; Scans</option>
+          <option value="alerting">Off-Box Alerting</option>
+          <option value="lifecycle">Daemon &amp; Game Mode</option>
+          <option value="operator">Operator Launches</option>
+          <option value="issues">Warnings &amp; Errors Only</option>
+        </optgroup>
+      </select>
+      <select id="filter-severity" data-f="severity" aria-label="Filter by severity level" title="Filter by severity or priority level">
+        <option value="all">All Levels</option>
+        <option value="alert">Alert (Critical / Error)</option>
+        <option value="warn_alert">Warn + Alert (Actionable)</option>
+        <option value="warn">Warn (Suspicious / Escalated)</option>
+        <option value="info">Info (Operational)</option>
+        <option value="ok">OK (Nominal / Completed)</option>
+        <option value="non_ok">Hide Routine OK</option>
+      </select>
+      <select id="filter-window" data-f="window" aria-label="Filter by time window" title="Filter events by time range">
+        <option value="all">All Stored</option>
+        <option value="900">Last 15m</option>
+        <option value="3600">Last 1h</option>
+        <option value="21600">Last 6h</option>
+        <option value="86400">Last 24h</option>
+        <option value="172800">Last 48h</option>
+      </select>
+      <input id="filter-search" data-f="search" type="search" placeholder="Search model, code, path, PID..." aria-label="Search reports">
+    </div>
+    <div class="event-feed" data-role="list" role="log" aria-live="polite" style="height:340px"></div>
+  </template>
+
+  <!-- Blueprint JSON Inspector & Live Editor Modal -->
+  <div id="inspector-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="inspector-title">
+    <div class="modal-card modal-wide">
+      <div class="modal-head">
+        <div class="cooldown-head-group">
+          <h3 id="inspector-title">GenUI Blueprint Inspector</h3>
+          <span id="inspector-meta-badge" class="pill pill-genui">LIVE SCHEMA</span>
+        </div>
+        <button id="inspector-close" class="icon-btn" type="button" aria-label="Close">&times;</button>
+      </div>
+      <p class="modal-desc">
+        Inspect the exact typed JSON blueprint produced by local Ollama, or edit widgets/spans/configs directly and click <strong>Validate &amp; Apply</strong> to re-render the live HUD immediately.
+      </p>
+      <div id="inspector-thinking-box" class="inspector-thinking hidden">
+        <div class="modal-cmd-label">Ollama Thinking Trace Preview</div>
+        <pre id="inspector-thinking-text"></pre>
+      </div>
+      <textarea id="inspector-json" class="inspector-textarea" spellcheck="false" aria-label="Blueprint JSON"></textarea>
+      <div class="modal-actions">
+        <button id="inspector-copy-btn" class="ctrl-btn" type="button">Copy JSON</button>
+        <button id="inspector-cancel-btn" class="ctrl-btn" type="button">Close</button>
+        <button id="inspector-apply-btn" class="ctrl-btn btn-primary" type="button">Validate &amp; Apply &rarr;</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Save Workspace Modal -->
+  <div id="save-ws-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="save-ws-title">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3 id="save-ws-title">Save Generative HUD Workspace</h3>
+        <button id="save-ws-close" class="icon-btn" type="button" aria-label="Close">&times;</button>
+      </div>
+      <p class="modal-desc">Save this live-bound HUD blueprint to your local workspace library (<code>~/.local/state/sentinel-console/workspaces.json</code>).</p>
+      <div class="cooldown-input-row">
+        <input id="save-ws-name" type="text" placeholder="e.g. Late Night GPU &amp; Ollama Watch" aria-label="Workspace name">
+      </div>
+      <div class="modal-actions">
+        <button id="save-ws-cancel" class="ctrl-btn" type="button">Cancel</button>
+        <button id="save-ws-confirm" class="ctrl-btn btn-primary" type="button">Save Locally</button>
+      </div>
+    </div>
+  </div>
 
   <!-- Confirmation Modal for Sensitive Commands -->
   <div id="confirm-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="modal-title">
@@ -396,7 +293,6 @@
         Toggle Sentinel Stack's per-anomaly AI Advisor cooldown ON or OFF and configure its duration.
         When <strong>OFF</strong>, local Ollama (<code>$0.00</code>) evaluates unresolved anomalies immediately; cloud Gemini fallback remains protected by severity, confidence, and daily quota limits.
       </p>
-
       <div class="cooldown-panel">
         <label class="toggle-row" for="cooldown-enabled-input">
           <div>
@@ -408,7 +304,6 @@
             <span class="switch-slider"></span>
           </span>
         </label>
-
         <div id="cooldown-time-box" class="cooldown-time-box">
           <div class="cooldown-time-head">
             <label for="cooldown-duration-val">Cooldown Duration</label>
@@ -434,12 +329,10 @@
           </div>
         </div>
       </div>
-
       <div class="modal-cmd-wrap">
         <div class="modal-cmd-label">Privileged Update Command (pkexec &bull; restarts sentinel-healer.service)</div>
         <pre><code id="cooldown-cmd-preview"></code></pre>
       </div>
-
       <div class="modal-actions">
         <button id="cooldown-cancel-btn" class="ctrl-btn" type="button">Cancel</button>
         <button id="cooldown-apply-btn" class="ctrl-btn btn-primary" type="button">Apply &amp; Restart Healer &rarr;</button>
@@ -460,12 +353,10 @@
       <p id="monitor-modal-desc" class="modal-desc">
         Temporarily pause Sentinel Stack background monitoring and unload local Gemma (Ollama) to free CPU, RAM, and GPU VRAM while gaming. Resume everything anytime with one click.
       </p>
-
       <div class="monitor-mode-tabs" role="tablist" aria-label="Pause or resume mode">
         <button id="monitor-tab-pause" class="seg-btn active" type="button" data-mode="pause">Pause (Game Mode)</button>
         <button id="monitor-tab-resume" class="seg-btn" type="button" data-mode="resume">Resume Protection</button>
       </div>
-
       <div class="cooldown-panel">
         <label class="toggle-row" for="monitor-opt-healer">
           <div>
@@ -477,7 +368,6 @@
             <span class="switch-slider"></span>
           </span>
         </label>
-
         <label class="toggle-row" for="monitor-opt-website">
           <div>
             <div class="toggle-title">Website Sentinel <code class="unit-code">website-sentinel.timer</code> <span id="unit-badge-website" class="unit-state-tag">--</span></div>
@@ -488,7 +378,6 @@
             <span class="switch-slider"></span>
           </span>
         </label>
-
         <label class="toggle-row" for="monitor-opt-ollama">
           <div>
             <div class="toggle-title">Ollama / Gemma AI <code class="unit-code">ollama.service</code> <span id="unit-badge-ollama" class="unit-state-tag">--</span></div>
@@ -499,7 +388,6 @@
             <span class="switch-slider"></span>
           </span>
         </label>
-
         <label class="toggle-row" for="monitor-opt-clamav">
           <div>
             <div class="toggle-title">ClamAV Daemon <code class="unit-code">clamav-daemon.service</code> <span id="unit-badge-clamav" class="unit-state-tag">--</span></div>
@@ -511,12 +399,10 @@
           </span>
         </label>
       </div>
-
       <div class="modal-cmd-wrap">
         <div class="modal-cmd-label" id="monitor-cmd-label">Exact System Control Command (single pkexec prompt)</div>
         <pre><code id="monitor-cmd-preview"></code></pre>
       </div>
-
       <div class="modal-actions">
         <button id="monitor-cancel-btn" class="ctrl-btn" type="button">Cancel</button>
         <button id="monitor-apply-btn" class="ctrl-btn btn-pause-action" type="button">Pause Sentinel &rarr;</button>

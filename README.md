@@ -1,6 +1,6 @@
 # FritShield HUD *(formerly Sentinel Console)*
 
-**FritShield HUD** is a standalone, strictly local-only live Linux security telemetry HUD, running report monitor, and interactive terminal command deck built by **Fritbjörn Labs** as an API-driven companion for [FritShield AI](https://fritbjornlabs.com/fritshield.html) (`sentinel-stack`).
+**FritShield HUD** is a standalone, strictly local-only **Ollama-powered Generative UI** live Linux security telemetry HUD, running report monitor, and interactive terminal command deck built by **Fritbjörn Labs** as an API-driven companion for [FritShield AI](https://fritbjornlabs.com/fritshield.html) (`sentinel-stack`).
 
 > **Product Page:** [https://fritbjornlabs.com/fritshield-hud.html](https://fritbjornlabs.com/fritshield-hud.html)  
 > *Note: CLI commands, `sentinel-console.service`, and repository URLs remain unchanged for 100% seamless backward compatibility.*
@@ -28,9 +28,10 @@ For the complete **Master Legal Notice, Apache-2.0 License, Public Source & Priv
 
 1. **Strictly Local-Only (`127.0.0.1`)**: Refuses to bind to non-loopback addresses (`0.0.0.0`, LAN, WAN). Enforces `Host` header validation (DNS-rebinding protection), `Origin` verification, and a per-session random `X-Console-Token` (`0600` in `~/.local/state/sentinel-console/api.token`) on all state-changing `POST` endpoints.
 2. **Zero-Touch API Relationship**: Reads live Linux host telemetry (`/proc`, `/sys/class/thermal`, `nvidia-smi`, `systemd`, Ollama `127.0.0.1:11434`) and streams structured reports from `journalctl` (`sentinel-healer.service` and `website-sentinel.service`) without modifying a single file inside `sentinel-stack`.
-3. **Interactive Terminal Command Deck**: Press any button in the GUI to launch a real local desktop terminal window (`gnome-terminal`, `x-terminal-emulator`, `xfce4-terminal`, `konsole`, or `xterm`) executing the corresponding script interactively—preserving `pkexec` prompts, interactive approvals (`escalate`, `apply-advice`), and full scrollback after exit.
-4. **Optional Read-Only Deep Bridge**: Works out-of-the-box as a regular user with zero root privileges. When you also want continuous readouts of root-protected `/var/lib/sentinel-healer` state (Golden-Master Vault snapshots, SHA-256 Forensic Ledger verification, Pending AI Advice, and API quota), use either the 1-click **Capture Deep Snapshot** button or install Sentinel Console's optional read-only `sentinel-console-bridge.timer`.
-5. **100% Offline-Capable**: No external CDN scripts, no cloud telemetry, no external fonts required.
+3. **Local Ollama Generative UI Studio**: Describe the HUD you want in plain English (or click **Auto-Compose**) and your local Ollama model (`gemma4-fast`, `gemma4-smart`, `gemma4:e2b`, etc.) composes or conversationally refines a typed, schema-validated 12-column live-bound layout across 14 real-time widget types (radial SVG gauges, Canvas timelines, filtered activity streams, situational briefs, diagnostic checklists, Ollama VRAM monitor, Knowledge-Gap loop, and Command Deck). Includes 6 instant presets, Undo/Redo, a live Blueprint JSON Inspector, and locally saved views (`~/.local/state/sentinel-console/workspaces.json`).
+4. **Interactive Terminal Command Deck**: Press any button in the GUI to launch a real local desktop terminal window (`gnome-terminal`, `x-terminal-emulator`, `xfce4-terminal`, `konsole`, or `xterm`) executing the corresponding script interactively—preserving `pkexec` prompts, interactive approvals (`escalate`, `apply-advice`), and full scrollback after exit.
+5. **Optional Read-Only Deep Bridge**: Works out-of-the-box as a regular user with zero root privileges. When you also want continuous readouts of root-protected `/var/lib/sentinel-healer` state (Golden-Master Vault snapshots, SHA-256 Forensic Ledger verification, Pending AI Advice, and API quota), use either the 1-click **Capture Deep Snapshot** button or install Sentinel Console's optional read-only `sentinel-console-bridge.timer`.
+6. **100% Offline-Capable**: No external CDN scripts, no cloud telemetry, no external fonts required.
 
 ---
 
@@ -135,6 +136,12 @@ All endpoints are strictly local (`http://127.0.0.1:8787`). Inspect the live mac
 | `POST` | `/api/v1/monitoring/resume` | Resume paused Sentinel monitoring & local Ollama services via `pkexec` + user systemd |
 | `GET` | `/api/v1/actions` | Registered interactive terminal action catalog |
 | `POST` | `/api/v1/actions/{id}/launch` | Launch a registered command in a local desktop terminal (requires `X-Console-Token` header) |
+| `GET` | `/api/v1/genui/models` | Local Ollama reachability, installed & active VRAM models for Generative UI |
+| `GET` | `/api/v1/genui/presets` | Built-in instant Generative UI HUD presets and supported 14 live widget types |
+| `POST` | `/api/v1/genui/generate` | Generate or conversationally refine a live-bound HUD blueprint via local Ollama (`X-Console-Token`) |
+| `POST` | `/api/v1/genui/validate` | Validate and normalize a user-edited Blueprint JSON payload (`X-Console-Token`) |
+| `GET` / `POST` | `/api/v1/genui/workspaces` | List or save named Generative UI HUD workspaces locally (`~/.local/state/sentinel-console/workspaces.json`) |
+| `DELETE` | `/api/v1/genui/workspaces/{id}` | Delete a locally saved Generative UI HUD workspace (`X-Console-Token`) |
 
 Example local script integration:
 
