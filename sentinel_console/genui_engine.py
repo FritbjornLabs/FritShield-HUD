@@ -177,11 +177,26 @@ def _clamp_span(value: Any, default: int = 6) -> int:
     return min(VALID_SPANS, key=lambda s: abs(s - n))
 
 
+_GENUI_SECRET_PATTERNS = (
+    re.compile(r"AIza[0-9A-Za-z_\-]{20,}"),
+    re.compile(r"\bBearer\s+[A-Za-z0-9._\-]{16,}", re.IGNORECASE),
+    re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----"),
+    re.compile(r"\b(?:API_KEY|BOT_TOKEN|SECRET|PASSWORD|TOKEN)\s*[=:]\s*['\"]?[^\s'\"]{8,}['\"]?", re.IGNORECASE),
+)
+
+
+def _redact_genui_secrets(text: str) -> str:
+    for pat in _GENUI_SECRET_PATTERNS:
+        text = pat.sub("[REDACTED]", text)
+    return text
+
+
 def _clean_text(value: Any, max_len: int = 260, default: str = "") -> str:
     if value is None:
         return default
     text = str(value).strip()
     text = re.sub(r"\s+", " ", text)
+    text = _redact_genui_secrets(text)
     if len(text) > max_len:
         text = text[: max_len - 1].rstrip() + "…"
     return text or default

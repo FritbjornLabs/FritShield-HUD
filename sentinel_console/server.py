@@ -1923,7 +1923,23 @@ def create_server(config: ConsoleConfig, enable_journal_watcher: bool = True) ->
     return server, runtime
 
 
+def harden_process_memory_dumpable() -> bool:
+    """Set Linux PR_SET_DUMPABLE=0 to block same-UID ptrace inspection and core dumps."""
+    if not sys.platform.startswith("linux"):
+        return False
+    try:
+        import ctypes
+        libc = ctypes.CDLL("libc.so.6", use_errno=True)
+        prctl = libc.prctl
+        prctl.argtypes = [ctypes.c_int, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong]
+        prctl.restype = ctypes.c_int
+        return prctl(4, 0, 0, 0, 0) == 0
+    except Exception:
+        return False
+
+
 def main(argv: list[str] | None = None) -> int:
+    harden_process_memory_dumpable()
     parser = argparse.ArgumentParser(
         prog="sentinel-console",
         description="Sentinel Console — Local-only real-time telemetry HUD and command deck for Sentinel Stack.",
@@ -1953,7 +1969,7 @@ def main(argv: list[str] | None = None) -> int:
     signal.signal(signal.SIGTERM, _handle_signal)
 
     print(f"[{__app_name__} v{__version__}] Local-only telemetry console active at http://{cfg.host}:{cfg.port}/")
-    print(f"[{__app_name__}] API token stored (0600): {cfg.token_path}")
+    print(f"[{__app_name__}] Ephemeral in-memory token active (socket: {cfg.token_socket_path or 'disabled'})")
     sys.stdout.flush()
 
     try:
