@@ -1609,7 +1609,12 @@
         prompt: res.meta?.prompt || prompt,
         thinking_preview: res.meta?.thinking_preview || "",
       });
-      toast(`HUD composed by ${res.meta?.model || model} in ${((res.meta?.elapsed_ms || 0) / 1000).toFixed(1)}s`);
+      toast(
+        res.fallback_used
+          ? `Ollama output was truncated or malformed; applied safe fallback HUD preset (${((res.meta?.elapsed_ms || 0) / 1000).toFixed(1)}s).`
+          : `HUD composed by ${res.meta?.model || model} in ${((res.meta?.elapsed_ms || 0) / 1000).toFixed(1)}s`,
+        Boolean(res.fallback_used)
+      );
       // After generating a layout, default to Refine so conversational iteration is effortless!
       setMode("refine");
     } catch (err) {
@@ -1679,9 +1684,10 @@
     }
   }
 
-  async function executeAction(act) {
+  async function executeAction(act, confirmed = false) {
     try {
-      const res = await apiPost(`/api/v1/actions/${encodeURIComponent(act.id)}/launch`, {});
+      const payload = confirmed ? { confirmed: true } : {};
+      const res = await apiPost(`/api/v1/actions/${encodeURIComponent(act.id)}/launch`, payload);
       toast(`Launched ${act.label} in ${res.terminal || "terminal"}.`);
     } catch (err) {
       toast(`Launch failed: ${err.message}`, true);
@@ -1969,12 +1975,19 @@
     });
 
     // Confirm action modal
-    document.getElementById("modal-close")?.addEventListener("click", () => document.getElementById("confirm-modal").classList.add("hidden"));
-    document.getElementById("modal-cancel")?.addEventListener("click", () => document.getElementById("confirm-modal").classList.add("hidden"));
+    document.getElementById("modal-close")?.addEventListener("click", () => {
+      state.pendingAction = null;
+      document.getElementById("confirm-modal").classList.add("hidden");
+    });
+    document.getElementById("modal-cancel")?.addEventListener("click", () => {
+      state.pendingAction = null;
+      document.getElementById("confirm-modal").classList.add("hidden");
+    });
     document.getElementById("modal-confirm")?.addEventListener("click", () => {
       const act = state.pendingAction;
+      state.pendingAction = null;
       document.getElementById("confirm-modal").classList.add("hidden");
-      if (act) executeAction(act);
+      if (act) executeAction(act, true);
     });
 
     // Cooldown modal

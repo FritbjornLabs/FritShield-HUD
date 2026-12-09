@@ -27,16 +27,23 @@ ALLOWED_SYSTEM_UNITS: tuple[str, ...] = (
 )
 
 ALLOWED_SYSTEM_UNIT_SET = frozenset(ALLOWED_SYSTEM_UNITS)
+_COMPANION_SOCKET_SET = frozenset({"clamav-daemon.socket"})
+_ALLOWED_SHOW_UNITS = ALLOWED_SYSTEM_UNIT_SET | _COMPANION_SOCKET_SET
+_ALLOWED_SYSTEMCTL_VERBS = frozenset({"stop", "start"})
 
 
 def parse_units_arg(raw_units: str) -> list[str]:
     """Validate and deduplicate a comma-separated list of allowlisted system units."""
-    parts = [u.strip() for u in (raw_units or "").split(",") if u.strip()]
-    if not parts:
+    if not isinstance(raw_units, str):
+        raise ValueError("Units argument must be a string.")
+    if not raw_units.strip():
         raise ValueError("At least one system unit must be specified.")
     seen: set[str] = set()
     validated: list[str] = []
-    for unit in parts:
+    for raw_part in raw_units.split(","):
+        unit = raw_part.strip()
+        if not unit:
+            raise ValueError("Empty unit entry is not permitted in units list.")
         if unit not in ALLOWED_SYSTEM_UNIT_SET:
             raise ValueError(
                 f"Unit {unit!r} is not permitted. Allowed units: {', '.join(ALLOWED_SYSTEM_UNITS)}"
@@ -44,23 +51,45 @@ def parse_units_arg(raw_units: str) -> list[str]:
         if unit not in seen:
             seen.add(unit)
             validated.append(unit)
+    if not validated:
+        raise ValueError("At least one system unit must be specified.")
     return validated
 
 
 def _systemctl_show(unit: str) -> dict[str, str]:
-    proc = subprocess.run(
-        [
-            "/usr/bin/systemctl",
-            "show",
-            unit,
-            "--property=LoadState,ActiveState,SubState",
-            "--no-pager",
-        ],
-        capture_output=True,
-        text=True,
-        timeout=15,
-        check=False,
-    )
+    if unit not in _ALLOWED_SHOW_UNITS:
+        raise ValueError(f"Unit {unit!r} is not permitted for inspection.")
+    try:
+        proc = subprocess.run(
+            [
+                "/usr/bin/systemctl",
+                "show",
+                unit,
+                "--property=LoadState,ActiveState,SubState",
+                "--no-pager",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return {
+            "LoadState": "unknown",
+            "ActiveState": "unknown",
+            "SubState": "unknown",
+            "error": f"Timed out after 15s inspecting {unit}",
+            "timed_out": "true",
+        }
+    except OSError as exc:
+        return {
+            "LoadState": "unknown",
+            "ActiveState": "unknown",
+            "SubState": "unknown",
+            "error": f"Failed to inspect {unit}: {exc}",
+            "os_error": "true",
+        }
+
     info = {"LoadState": "unknown", "ActiveState": "unknown", "SubState": "unknown"}
     for line in (proc.stdout or "").splitlines():
         if "=" in line:
@@ -70,13 +99,23 @@ def _systemctl_show(unit: str) -> dict[str, str]:
 
 
 def _systemctl_cmd(verb: str, units: list[str], timeout: int = 45) -> tuple[bool, str]:
-    proc = subprocess.run(
-        ["/usr/bin/systemctl", verb, *units],
-        capture_output=True,
-        text=True,
-        timeout=timeout,
-        check=False,
-    )
+    if verb not in _ALLOWED_SYSTEMCTL_VERBS:
+        raise ValueError(f"Unsupported systemctl verb {verb!r}.")
+    if not units or any(u not in _ALLOWED_SHOW_UNITS for u in units):
+        raise ValueError("One or more units are not in the permitted unit allowlist.")
+    try:
+        proc = subprocess.run(
+            ["/usr/bin/systemctl", verb, *units],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return False, f"Timed out after {timeout}s running systemctl {verb} {' '.join(units)}"
+    except OSError as exc:
+        return False, f"Failed to execute systemctl {verb}: {exc}"
+
     if proc.returncode == 0:
         return True, "ok"
     detail = (proc.stderr or proc.stdout or f"exit {proc.returncode}").strip()
@@ -86,11 +125,17 @@ def _systemctl_cmd(verb: str, units: list[str], timeout: int = 45) -> tuple[bool
 def apply_unit_action(action: str, units: list[str], dry_run: bool = False) -> dict[str, Any]:
     if action not in ("pause", "resume"):
         raise ValueError(f"Unsupported action {action!r}; expected 'pause' or 'resume'.")
+    if isinstance(units, (str, bytes)) or not isinstance(units, (list, tuple)):
+        raise ValueError("Units must be a list or tuple of allowlisted system unit names.")
 
-    validated = [u for u in units]
-    for u in validated:
-        if u not in ALLOWED_SYSTEM_UNIT_SET:
+    seen: set[str] = set()
+    validated: list[str] = []
+    for u in units:
+        if not isinstance(u, str) or u not in ALLOWED_SYSTEM_UNIT_SET:
             raise ValueError(f"Unit {u!r} is not permitted.")
+        if u not in seen:
+            seen.add(u)
+            validated.append(u)
     if not validated:
         raise ValueError("At least one system unit must be specified.")
 
@@ -101,6 +146,18 @@ def apply_unit_action(action: str, units: list[str], dry_run: bool = False) -> d
 
     for unit in validated:
         before = _systemctl_show(unit)
+        if before.get("error") and (not dry_run or before.get("timed_out") == "true"):
+            err_msg = before["error"]
+            results[unit] = {
+                "ok": False,
+                "before": "unknown",
+                "after": "unknown",
+                "detail": err_msg,
+                "timed_out": before.get("timed_out") == "true",
+            }
+            errors.append(f"{unit}: {err_msg}")
+            continue
+
         load_state = before.get("LoadState", "unknown")
         active_state = before.get("ActiveState", "unknown")
 
@@ -118,11 +175,19 @@ def apply_unit_action(action: str, units: list[str], dry_run: bool = False) -> d
         target_units = [unit]
         if unit == "clamav-daemon.service":
             sock_info = _systemctl_show("clamav-daemon.socket")
+            if sock_info.get("error") and (not dry_run or sock_info.get("timed_out") == "true"):
+                err_msg = sock_info["error"]
+                results[unit] = {
+                    "ok": False,
+                    "before": active_state,
+                    "after": active_state,
+                    "detail": err_msg,
+                    "timed_out": sock_info.get("timed_out") == "true",
+                }
+                errors.append(f"{unit}: {err_msg}")
+                continue
             if sock_info.get("LoadState") == "loaded":
-                if action == "pause":
-                    target_units = ["clamav-daemon.socket", "clamav-daemon.service"]
-                else:
-                    target_units = ["clamav-daemon.socket", "clamav-daemon.service"]
+                target_units = ["clamav-daemon.socket", "clamav-daemon.service"]
 
         if dry_run:
             results[unit] = {
@@ -139,7 +204,16 @@ def apply_unit_action(action: str, units: list[str], dry_run: bool = False) -> d
             if active_state in ("inactive", "failed", "dead"):
                 # Still ensure clamav-daemon.socket is stopped if requested
                 if len(target_units) > 1:
-                    _systemctl_cmd("stop", target_units)
+                    sock_ok, sock_detail = _systemctl_cmd("stop", target_units)
+                    if not sock_ok:
+                        results[unit] = {
+                            "ok": False,
+                            "before": active_state,
+                            "after": active_state,
+                            "detail": sock_detail,
+                        }
+                        errors.append(f"{unit}: {sock_detail}")
+                        continue
                 results[unit] = {
                     "ok": True,
                     "already_inactive": True,
@@ -153,6 +227,11 @@ def apply_unit_action(action: str, units: list[str], dry_run: bool = False) -> d
             ok, detail = _systemctl_cmd("start", target_units)
 
         after = _systemctl_show(unit)
+        if after.get("error"):
+            post_err = after["error"]
+            detail = f"{detail}; {post_err}" if detail and detail != "ok" else post_err
+            ok = False
+
         results[unit] = {
             "ok": ok,
             "before": active_state,
@@ -172,7 +251,7 @@ def apply_unit_action(action: str, units: list[str], dry_run: bool = False) -> d
         "skipped": skipped,
         "errors": errors,
         "results": results,
-        "dry_run": dry_run,
+        "dry_run": bool(dry_run),
     }
 
 

@@ -14,17 +14,21 @@ Requires ZERO modifications to the Sentinel Stack repository.
 from __future__ import annotations
 
 import argparse
+import contextlib
+import fcntl
 import json
 import os
-import shutil
+import stat
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 DEFAULT_CONFIG_PATH = Path("/etc/sentinel-healer/sentinel_config.json")
+CONFIG_LOCK_FILENAME = ".sentinel_config.lock"
 MAX_COOLDOWN_SECONDS = 7 * 86400  # 7 days upper safety bound
+MAX_CONFIG_BYTES = 2 * 1024 * 1024  # 2 MiB upper bound on sentinel_config.json
 
 
 def parse_bool_str(value: str) -> bool:
@@ -46,13 +50,41 @@ def validate_seconds(seconds: int | None) -> int | None:
     return seconds
 
 
-def atomic_write_json_0600(path: Path, payload: dict[str, Any]) -> None:
+def _reject_symlink(path: Path, label: str) -> None:
+    if path.is_symlink():
+        raise ValueError(f"Refusing symlinked {label}: {path}")
+
+
+def _read_regular_text_bounded(path: Path, max_bytes: int = MAX_CONFIG_BYTES) -> str:
+    _reject_symlink(path, "config path")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(str(path), flags)
+    except FileNotFoundError as exc:
+        raise FileNotFoundError(f"Sentinel config not found: {path}") from exc
+    except OSError as exc:
+        raise ValueError(f"Unable to safely open config path {path}: {exc}") from exc
+    with os.fdopen(fd, "rb") as fh:
+        st = os.fstat(fh.fileno())
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"Config path is not a regular file: {path}")
+        if st.st_size > max_bytes:
+            raise ValueError(f"Config file {path} exceeds maximum allowed size ({max_bytes} bytes).")
+        raw = fh.read(max_bytes + 1)
+    if len(raw) > max_bytes:
+        raise ValueError(f"Config file {path} exceeds maximum allowed size ({max_bytes} bytes).")
+    return raw.decode("utf-8")
+
+
+def _atomic_write_bytes_0600(path: Path, data: bytes) -> None:
+    _reject_symlink(path, "target path")
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            json.dump(payload, fh, indent=2)
-            fh.write("\n")
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
         os.chmod(tmp_name, 0o600)
         os.replace(tmp_name, path)
     except Exception:
@@ -63,43 +95,79 @@ def atomic_write_json_0600(path: Path, payload: dict[str, Any]) -> None:
         raise
 
 
+def atomic_write_json_0600(path: Path, payload: dict[str, Any]) -> None:
+    encoded = (json.dumps(payload, indent=2) + "\n").encode("utf-8")
+    _atomic_write_bytes_0600(path, encoded)
+
+
+@contextlib.contextmanager
+def _acquire_config_lock(config_path: Path) -> Iterator[Path]:
+    """Acquire shared advisory flock adjacent to config_path (mirrors self_healer.py)."""
+    lock_path = config_path.parent / CONFIG_LOCK_FILENAME
+    _reject_symlink(lock_path, "lock path")
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(str(lock_path), flags, 0o600)
+    except OSError as exc:
+        raise ValueError(f"Unable to open config lock {lock_path}: {exc}") from exc
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"Config lock path is not a regular file: {lock_path}")
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        try:
+            yield lock_path
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
+
+
 def update_cooldown_config(
     config_path: Path,
     enabled: bool,
     seconds: int | None = None,
 ) -> dict[str, Any]:
-    """Updates ai_advisor cooldown keys atomically with a 0600 backup."""
+    """Updates ai_advisor cooldown keys atomically under advisory flock with a 0600 backup."""
+    config_path = Path(config_path)
     validated_secs = validate_seconds(seconds)
-    if not config_path.is_file():
+    _reject_symlink(config_path, "config path")
+    if not config_path.exists() or not config_path.is_file():
         raise FileNotFoundError(f"Sentinel config not found: {config_path}")
 
-    raw_text = config_path.read_text(encoding="utf-8")
-    cfg = json.loads(raw_text)
-    if not isinstance(cfg, dict):
-        raise ValueError(f"Config root in {config_path} is not a JSON object.")
-
-    # Save a backup alongside the config before modifying
     backup_path = config_path.with_name(config_path.name + ".console.bak")
-    shutil.copy2(config_path, backup_path)
-    os.chmod(backup_path, 0o600)
+    _reject_symlink(backup_path, "backup path")
 
-    ai_cfg = cfg.setdefault("ai_advisor", {})
-    if not isinstance(ai_cfg, dict):
-        ai_cfg = {}
-        cfg["ai_advisor"] = ai_cfg
+    with _acquire_config_lock(config_path):
+        _reject_symlink(config_path, "config path")
+        _reject_symlink(backup_path, "backup path")
+        raw_text = _read_regular_text_bounded(config_path)
+        cfg = json.loads(raw_text)
+        if not isinstance(cfg, dict):
+            raise ValueError(f"Config root in {config_path} is not a JSON object.")
 
-    ai_cfg["cooldown_enabled"] = bool(enabled)
-    if validated_secs is not None:
-        ai_cfg["cooldown_seconds_per_anomaly"] = validated_secs
-    else:
-        existing = ai_cfg.get("cooldown_seconds_per_anomaly", 21600)
-        try:
-            validated_secs = max(0, int(existing)) if existing is not None else 0
-        except (TypeError, ValueError):
-            validated_secs = 21600
+        # Save an atomic 0600 backup alongside the config before modifying
+        _atomic_write_bytes_0600(backup_path, raw_text.encode("utf-8"))
+
+        ai_cfg = cfg.setdefault("ai_advisor", {})
+        if not isinstance(ai_cfg, dict):
+            ai_cfg = {}
+            cfg["ai_advisor"] = ai_cfg
+
+        ai_cfg["cooldown_enabled"] = bool(enabled)
+        if validated_secs is not None:
             ai_cfg["cooldown_seconds_per_anomaly"] = validated_secs
+        else:
+            existing = ai_cfg.get("cooldown_seconds_per_anomaly", 21600)
+            try:
+                validated_secs = max(0, int(existing)) if existing is not None else 0
+            except (TypeError, ValueError):
+                validated_secs = 21600
+                ai_cfg["cooldown_seconds_per_anomaly"] = validated_secs
 
-    atomic_write_json_0600(config_path, cfg)
+        atomic_write_json_0600(config_path, cfg)
+
     effective_enabled = bool(enabled and (validated_secs or 0) > 0)
     return {
         "config_path": str(config_path),
@@ -112,13 +180,18 @@ def update_cooldown_config(
 
 
 def restart_sentinel_healer() -> tuple[bool, str]:
-    proc = subprocess.run(
-        ["/usr/bin/systemctl", "restart", "sentinel-healer.service"],
-        capture_output=True,
-        text=True,
-        timeout=30,
-        check=False,
-    )
+    try:
+        proc = subprocess.run(
+            ["/usr/bin/systemctl", "restart", "sentinel-healer.service"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return False, "systemctl restart sentinel-healer.service timed out after 30s"
+    except OSError as exc:
+        return False, f"systemctl restart failed: {exc}"
     if proc.returncode == 0:
         return True, "restarted"
     detail = (proc.stderr or proc.stdout or f"exit {proc.returncode}").strip()
@@ -127,6 +200,9 @@ def restart_sentinel_healer() -> tuple[bool, str]:
 
 def refresh_bridge_cache(cache_path: Path, chown_uid: int | None, chown_gid: int | None) -> bool:
     try:
+        cache_path = Path(cache_path)
+        if cache_path.is_symlink():
+            return False
         bridge_dir = Path(__file__).resolve().parent
         if str(bridge_dir) not in sys.path:
             sys.path.insert(0, str(bridge_dir))
