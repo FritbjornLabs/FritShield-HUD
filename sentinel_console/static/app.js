@@ -2077,7 +2077,73 @@
     }
 
     refreshOllamaModels();
+    refreshNetworkTunnels();
+    setInterval(refreshNetworkTunnels, 10000);
+    const btnNetRefresh = document.getElementById("btn-refresh-network-tunnels");
+    if (btnNetRefresh) btnNetRefresh.addEventListener("click", () => refreshNetworkTunnels());
     connectSSE();
+  }
+
+  async function refreshNetworkTunnels() {
+    const summaryEl = document.getElementById("network-tunnels-summary");
+    const gridEl = document.getElementById("network-tunnels-grid");
+    if (!summaryEl || !gridEl) return;
+    try {
+      const data = await apiGet("/api/v1/network/tunnels");
+      const ts = data.tailscale || {};
+      const wg = data.wireguard || {};
+      const smb = data.samba || {};
+      const tunnels = data.ssh_tunnels || [];
+      const ifaces = data.interfaces || [];
+      summaryEl.textContent =
+        `LAN Interfaces: ${ifaces.length} | Tailscale: ${ts.backend_state || "unknown"} (${ts.online_peers || 0}/${ts.total_peers || 0} peers) | ` +
+        `WireGuard: ${(wg.interfaces || []).length} iface(s) | SSH Tunnels: ${tunnels.length} | Samba: ${smb.smbd_active ? "active" : "inactive"}`;
+
+      gridEl.textContent = "";
+      const cards = [
+        {
+          title: "Tailscale Overlay Mesh",
+          lines: [
+            `State: ${ts.backend_state || "not_installed"}`,
+            `Self: ${ts.self_hostname || "-"} (${ts.self_ip || "-"})`,
+            `Peers Online: ${ts.online_peers || 0} / ${ts.total_peers || 0}`,
+          ],
+        },
+        {
+          title: "WireGuard & SSH Tunnels",
+          lines: [
+            `WireGuard: ${wg.active ? (wg.interfaces || []).join(", ") : "no active wg* iface"}`,
+            `Active SSH Tunnels: ${tunnels.length}`,
+            tunnels.length ? tunnels.slice(0, 3).map((t) => `PID ${t.pid}: ${(t.forwards || []).join(", ")}`).join(" | ") : "No active -L/-R/-D forwards",
+          ],
+        },
+        {
+          title: "Samba SMBv3 & LAN",
+          lines: [
+            `smbd: ${smb.smbd_active ? "active" : "inactive"} (${smb.active_connections || 0} TCP/445 conns)`,
+            ...ifaces.slice(0, 3).map((i) => `${i.name} [${i.state}]: ${(i.ipv4 || []).join(", ") || "no IPv4"}`),
+          ],
+        },
+      ];
+
+      for (const c of cards) {
+        const box = document.createElement("div");
+        box.style.cssText = "padding:0.65rem 0.75rem; border:1px solid rgba(148,163,184,0.2); border-radius:8px; background:rgba(15,23,42,0.45);";
+        const h = document.createElement("div");
+        h.style.cssText = "font-weight:600; font-size:0.85rem; margin-bottom:0.35rem;";
+        h.textContent = c.title;
+        box.appendChild(h);
+        for (const ln of c.lines) {
+          const p = document.createElement("div");
+          p.style.cssText = "font-size:0.78rem; opacity:0.88; word-break:break-word;";
+          p.textContent = ln;
+          box.appendChild(p);
+        }
+        gridEl.appendChild(box);
+      }
+    } catch (_err) {
+      summaryEl.textContent = "Unable to load network/VPN status.";
+    }
   }
 
   init();

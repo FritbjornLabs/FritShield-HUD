@@ -545,6 +545,47 @@ class TestEphemeralTokenAndRateLimiting(unittest.TestCase):
             )
             self.assertEqual(proc.returncode, 0, proc.stderr)
 
+    def test_network_tunnels_collector_endpoint_and_actions(self) -> None:
+        from sentinel_console.actions import ActionRegistry
+        from sentinel_console.collectors import collect_network_tunnels
+        from sentinel_console.server import create_server
+
+        data = collect_network_tunnels()
+        for key in ("interfaces", "tailscale", "wireguard", "ssh_tunnels", "samba"):
+            self.assertIn(key, data)
+
+        with tempfile.TemporaryDirectory() as td:
+            reg = ActionRegistry(
+                sentinel_stack_dir=REPO_ROOT,
+                console_repo_dir=REPO_ROOT,
+                local_cache_path=Path(td) / "bridge.json",
+                custom_actions_path=Path(td) / "actions.json",
+            )
+            ids = {a.id for a in reg.list_actions()}
+            for expected in ("net-tailscale-status", "net-wg-status", "net-ufw-status", "net-smb-status"):
+                self.assertIn(expected, ids)
+
+            cfg = ConsoleConfig(
+                host="127.0.0.1",
+                port=18883,
+                state_dir=Path(td) / "state",
+                config_dir=Path(td) / "config",
+                token_socket_path=None,
+            )
+            server, runtime = create_server(cfg, enable_journal_watcher=False)
+            t = threading.Thread(target=server.serve_forever, daemon=True)
+            t.start()
+            try:
+                with urllib.request.urlopen(f"http://127.0.0.1:{cfg.port}/api/v1/network/tunnels", timeout=5) as resp:
+                    self.assertEqual(resp.status, 200)
+                    body = json.loads(resp.read().decode("utf-8"))
+                    self.assertIn("tailscale", body)
+                    self.assertIn("samba", body)
+            finally:
+                server.shutdown()
+                runtime.stop()
+                server.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()
