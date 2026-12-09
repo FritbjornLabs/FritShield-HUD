@@ -423,5 +423,88 @@ class TestConsoleStdlibAndSuiteHygiene(unittest.TestCase):
         self.assertEqual(third_party, [], f"Non-stdlib imports found: {third_party}")
 
 
+class TestEphemeralTokenAndRateLimiting(unittest.TestCase):
+    def test_ephemeral_token_rotator_no_disk_file_and_unix_socket(self) -> None:
+        import socket as _socket
+        from sentinel_console.server import ConsoleRuntime
+
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            legacy_token = td_path / "state" / "api.token"
+            legacy_token.parent.mkdir(parents=True, exist_ok=True)
+            legacy_token.write_text("stale-disk-token\n", encoding="utf-8")
+            sock_path = td_path / "sentinel-console.sock"
+
+            cfg = ConsoleConfig(
+                host="127.0.0.1",
+                port=18881,
+                state_dir=td_path / "state",
+                config_dir=td_path / "config",
+                token_socket_path=sock_path,
+            )
+            runtime = ConsoleRuntime(cfg, enable_journal_watcher=False)
+            with mock.patch.object(runtime, "_run_sample_safely", return_value={}):
+                runtime.start()
+                try:
+                    # Legacy static api.token is purged and never recreated
+                    self.assertFalse(legacy_token.exists())
+
+                    # Unix domain socket returns current ephemeral token to same-UID peer
+                    with _socket.socket(_socket.AF_UNIX, _socket.SOCK_STREAM) as cli:
+                        cli.connect(str(sock_path))
+                        raw = cli.recv(4096).decode("utf-8").strip()
+                    sock_data = json.loads(raw)
+                    self.assertEqual(sock_data["token"], runtime.api_token)
+                    self.assertEqual(sock_path.stat().st_mode & 0o777, 0o600)
+
+                    # Child UI env receives SENTINEL_CONSOLE_TOKEN without disk storage
+                    child_env = runtime.get_child_env({})
+                    self.assertEqual(child_env["SENTINEL_CONSOLE_TOKEN"], runtime.api_token)
+
+                    # Rotation updates active token while honoring previous token during grace window
+                    old_tok = runtime.api_token
+                    new_tok = runtime.token_rotator.rotate()
+                    self.assertNotEqual(old_tok, new_tok)
+                    self.assertTrue(runtime.token_rotator.verify(new_tok))
+                    self.assertTrue(runtime.token_rotator.verify(old_tok))
+                finally:
+                    runtime.stop()
+            self.assertFalse(sock_path.exists())
+
+    def test_actions_sliding_window_rate_limit_and_bruteforce_circuit_breaker(self) -> None:
+        from sentinel_console.server import SlidingWindowRateLimiter
+
+        limiter = SlidingWindowRateLimiter(
+            max_requests=3,
+            window_sec=60.0,
+            breaker_auth_threshold=4,
+            breaker_rate_threshold=2,
+            breaker_cooldown_sec=30.0,
+        )
+        fp = "127.0.0.1:pid=1234:abc"
+        for _ in range(3):
+            ok, _, tripped = limiter.check(fp)
+            self.assertTrue(ok)
+            self.assertFalse(tripped)
+        # 4th request exceeds window (strike 1, not yet circuit-broken)
+        ok, retry, tripped = limiter.check(fp)
+        self.assertFalse(ok)
+        self.assertGreaterEqual(retry, 1)
+        self.assertFalse(tripped)
+        # 5th request hits strike 2 -> circuit breaker trips
+        ok, retry, tripped = limiter.check(fp)
+        self.assertFalse(ok)
+        self.assertTrue(tripped)
+
+        # Auth brute-force breaker
+        fp2 = "127.0.0.1:pid=5678:def"
+        for _ in range(3):
+            self.assertFalse(limiter.record_auth_failure(fp2))
+        self.assertTrue(limiter.record_auth_failure(fp2))
+        is_open, retry2 = limiter.is_circuit_open(fp2)
+        self.assertTrue(is_open)
+        self.assertGreaterEqual(retry2, 1)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+import collections
+import hashlib
 import json
 import math
 import mimetypes
@@ -11,6 +13,8 @@ import queue
 import secrets
 import shlex
 import signal
+import socket
+import struct
 import subprocess
 import sys
 import threading
@@ -39,6 +43,265 @@ STATIC_DIR = Path(__file__).resolve().parent / "static"
 MAX_POST_BYTES = 262144
 GENUI_COOLDOWN_SEC = 2.0
 ACTION_COOLDOWN_SEC = 2.0
+ACTIONS_RATE_LIMIT_MAX = 60
+ACTIONS_RATE_LIMIT_WINDOW_SEC = 60.0
+BREAKER_AUTH_THRESHOLD = 10
+BREAKER_RATE_THRESHOLD = 5
+BREAKER_COOLDOWN_SEC = 60.0
+
+
+class EphemeralTokenRotator:
+    """In-memory ephemeral session token manager with periodic rotation and short grace window."""
+
+    def __init__(self, rotation_interval_sec: float = 1800.0, grace_sec: float = 120.0) -> None:
+        self._lock = threading.Lock()
+        self._rotation_interval_sec = max(60.0, float(rotation_interval_sec))
+        self._grace_sec = max(10.0, float(grace_sec))
+        self._current_token = secrets.token_urlsafe(32)
+        self._previous_token: str | None = None
+        self._previous_expires_at: float = 0.0
+        self._rotated_at_mono: float = time.monotonic()
+        self._rotated_at_wall: float = time.time()
+
+    @property
+    def current_token(self) -> str:
+        with self._lock:
+            return self._current_token
+
+    @property
+    def rotated_at(self) -> float:
+        with self._lock:
+            return self._rotated_at_wall
+
+    def rotate(self) -> str:
+        now_m = time.monotonic()
+        now_w = time.time()
+        new_tok = secrets.token_urlsafe(32)
+        with self._lock:
+            self._previous_token = self._current_token
+            self._previous_expires_at = now_m + self._grace_sec
+            self._current_token = new_tok
+            self._rotated_at_mono = now_m
+            self._rotated_at_wall = now_w
+            return self._current_token
+
+    def maybe_rotate(self) -> bool:
+        now_m = time.monotonic()
+        with self._lock:
+            if now_m - self._rotated_at_mono < self._rotation_interval_sec:
+                return False
+        self.rotate()
+        return True
+
+    def verify(self, candidate: str) -> bool:
+        if not candidate:
+            return False
+        now_m = time.monotonic()
+        with self._lock:
+            if secrets.compare_digest(candidate, self._current_token):
+                return True
+            if self._previous_token and now_m <= self._previous_expires_at:
+                if secrets.compare_digest(candidate, self._previous_token):
+                    return True
+            elif self._previous_token and now_m > self._previous_expires_at:
+                self._previous_token = None
+        return False
+
+
+class TokenSocketServer:
+    """User-private Unix domain socket exposing the ephemeral in-memory token to same-UID processes."""
+
+    def __init__(self, socket_path: Path, rotator: EphemeralTokenRotator) -> None:
+        self.socket_path = Path(socket_path)
+        self.rotator = rotator
+        self._stop = threading.Event()
+        self._sock: socket.socket | None = None
+        self._thread: threading.Thread | None = None
+
+    def start(self) -> None:
+        self.socket_path.parent.mkdir(parents=True, exist_ok=True)
+        if self.socket_path.is_symlink():
+            raise RuntimeError(f"Refusing symlink token socket path: {self.socket_path}")
+        if self.socket_path.exists():
+            self.socket_path.unlink()
+        srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        srv.bind(str(self.socket_path))
+        os.chmod(str(self.socket_path), 0o600)
+        srv.listen(8)
+        srv.settimeout(0.5)
+        self._sock = srv
+        self._thread = threading.Thread(target=self._serve_loop, daemon=True, name="token-unix-sock")
+        self._thread.start()
+
+    def _serve_loop(self) -> None:
+        expected_uid = os.getuid()
+        while not self._stop.is_set() and self._sock is not None:
+            try:
+                conn, _ = self._sock.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            try:
+                with conn:
+                    if hasattr(socket, "SO_PEERCRED"):
+                        raw_cred = conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i"))
+                        _, peer_uid, _ = struct.unpack("3i", raw_cred)
+                        if peer_uid != expected_uid:
+                            continue
+                    payload = json.dumps(
+                        {
+                            "token": self.rotator.current_token,
+                            "pid": os.getpid(),
+                            "rotated_at": self.rotator.rotated_at,
+                        },
+                        separators=(",", ":"),
+                    ).encode("utf-8") + b"\n"
+                    conn.sendall(payload)
+            except OSError:
+                pass
+
+    def stop(self) -> None:
+        self._stop.set()
+        if self._sock is not None:
+            try:
+                self._sock.close()
+            except OSError:
+                pass
+            self._sock = None
+        if self._thread and self._thread.is_alive():
+            self._thread.join(timeout=1.5)
+        try:
+            if self.socket_path.exists() and not self.socket_path.is_symlink():
+                self.socket_path.unlink()
+        except OSError:
+            pass
+
+
+class SlidingWindowRateLimiter:
+    """Per-fingerprint sliding-window rate limiter with brute-force circuit breaker."""
+
+    def __init__(
+        self,
+        max_requests: int = ACTIONS_RATE_LIMIT_MAX,
+        window_sec: float = ACTIONS_RATE_LIMIT_WINDOW_SEC,
+        breaker_auth_threshold: int = BREAKER_AUTH_THRESHOLD,
+        breaker_rate_threshold: int = BREAKER_RATE_THRESHOLD,
+        breaker_cooldown_sec: float = BREAKER_COOLDOWN_SEC,
+    ) -> None:
+        self.max_requests = max(1, int(max_requests))
+        self.window_sec = max(1.0, float(window_sec))
+        self.breaker_auth_threshold = max(1, int(breaker_auth_threshold))
+        self.breaker_rate_threshold = max(1, int(breaker_rate_threshold))
+        self.breaker_cooldown_sec = max(1.0, float(breaker_cooldown_sec))
+        self._lock = threading.Lock()
+        self._windows: dict[str, collections.deque[float]] = {}
+        self._auth_failures: dict[str, collections.deque[float]] = {}
+        self._rate_strikes: dict[str, int] = {}
+        self._breaker_until: dict[str, float] = {}
+
+    def _prune_locked(self, now: float) -> None:
+        if len(self._windows) > 512:
+            cutoff = now - self.window_sec
+            stale = [k for k, dq in self._windows.items() if not dq or dq[-1] < cutoff]
+            for k in stale:
+                self._windows.pop(k, None)
+                self._rate_strikes.pop(k, None)
+        if len(self._breaker_until) > 512:
+            expired = [k for k, until in self._breaker_until.items() if now >= until]
+            for k in expired:
+                self._breaker_until.pop(k, None)
+
+    def check(self, fingerprint: str) -> tuple[bool, int, bool]:
+        """Return (allowed, retry_after_sec, circuit_breaker_tripped)."""
+        now = time.monotonic()
+        with self._lock:
+            self._prune_locked(now)
+            until = self._breaker_until.get(fingerprint, 0.0)
+            if now < until:
+                return False, max(1, int(math.ceil(until - now))), True
+
+            dq = self._windows.setdefault(fingerprint, collections.deque())
+            cutoff = now - self.window_sec
+            while dq and dq[0] <= cutoff:
+                dq.popleft()
+
+            if len(dq) >= self.max_requests:
+                strikes = self._rate_strikes.get(fingerprint, 0) + 1
+                self._rate_strikes[fingerprint] = strikes
+                if strikes >= self.breaker_rate_threshold:
+                    self._breaker_until[fingerprint] = now + self.breaker_cooldown_sec
+                    self._rate_strikes[fingerprint] = 0
+                    return False, max(1, int(math.ceil(self.breaker_cooldown_sec))), True
+                retry_after = max(1, int(math.ceil((dq[0] + self.window_sec) - now)))
+                return False, retry_after, False
+
+            dq.append(now)
+            self._rate_strikes[fingerprint] = 0
+            return True, 0, False
+
+    def record_auth_failure(self, fingerprint: str) -> bool:
+        """Track failed auth attempts; returns True if brute-force circuit breaker tripped."""
+        now = time.monotonic()
+        with self._lock:
+            dq = self._auth_failures.setdefault(fingerprint, collections.deque())
+            cutoff = now - self.window_sec
+            while dq and dq[0] <= cutoff:
+                dq.popleft()
+            dq.append(now)
+            if len(dq) >= self.breaker_auth_threshold:
+                self._breaker_until[fingerprint] = now + self.breaker_cooldown_sec
+                dq.clear()
+                return True
+            return False
+
+    def is_circuit_open(self, fingerprint: str) -> tuple[bool, int]:
+        now = time.monotonic()
+        with self._lock:
+            until = self._breaker_until.get(fingerprint, 0.0)
+            if now < until:
+                return True, max(1, int(math.ceil(until - now)))
+            return False, 0
+
+
+def _resolve_loopback_peer_pid(peer_ip: str, peer_port: int, local_port: int) -> int | None:
+    """Best-effort Linux /proc/net/tcp lookup to identify the local peer PID for a loopback socket."""
+    proc_file = "/proc/net/tcp6" if ":" in peer_ip else "/proc/net/tcp"
+    try:
+        target_port_hex = f"{int(peer_port):04X}"
+        local_port_hex = f"{int(local_port):04X}"
+        inode: str | None = None
+        with open(proc_file, "r", encoding="utf-8") as fh:
+            next(fh, None)
+            for line in fh:
+                parts = line.split()
+                if len(parts) < 10:
+                    continue
+                loc_addr, rem_addr = parts[1], parts[2]
+                if loc_addr.endswith(f":{target_port_hex}") and rem_addr.endswith(f":{local_port_hex}"):
+                    inode = parts[9]
+                    break
+        if not inode or inode == "0":
+            return None
+        needle = f"socket:[{inode}]"
+        with os.scandir("/proc") as proc_entries:
+            for entry in proc_entries:
+                if not entry.name.isdigit():
+                    continue
+                fd_dir = f"/proc/{entry.name}/fd"
+                try:
+                    with os.scandir(fd_dir) as fd_entries:
+                        for fd_entry in fd_entries:
+                            try:
+                                if os.readlink(fd_entry.path) == needle:
+                                    return int(entry.name)
+                            except OSError:
+                                continue
+                except OSError:
+                    continue
+    except OSError:
+        return None
+    return None
 
 
 class SSEBroker:
@@ -83,8 +346,16 @@ class ConsoleRuntime:
     def __init__(self, config: ConsoleConfig, enable_journal_watcher: bool = True) -> None:
         self.config = config
         self.started_at = time.time()
-        self.api_token = secrets.token_urlsafe(32)
-        self._write_token_file()
+        self.token_rotator = EphemeralTokenRotator(
+            rotation_interval_sec=config.token_rotation_interval_sec
+        )
+        self._purge_legacy_token_file()
+        self._token_socket: TokenSocketServer | None = (
+            TokenSocketServer(config.token_socket_path, self.token_rotator)
+            if config.token_socket_path
+            else None
+        )
+        self.actions_rate_limiter = SlidingWindowRateLimiter()
 
         self.store = TelemetryStore(config.db_path, retention_hours=config.history_retention_hours)
         self.collector = HostTelemetryCollector(
@@ -131,17 +402,34 @@ class ConsoleRuntime:
         self._action_cooldown_lock = threading.Lock()
         self._action_last_ts: dict[str, float] = {}
 
-    def _write_token_file(self) -> None:
-        self.config.state_dir.mkdir(parents=True, exist_ok=True)
+    @property
+    def api_token(self) -> str:
+        return self.token_rotator.current_token
+
+    def get_child_env(self, base_env: dict[str, str] | None = None) -> dict[str, str]:
+        """Return an environment dict exposing the ephemeral token only to spawned child UI processes."""
+        env = dict(base_env if base_env is not None else os.environ)
+        env["SENTINEL_CONSOLE_TOKEN"] = self.token_rotator.current_token
+        return env
+
+    def _purge_legacy_token_file(self) -> None:
+        """Eliminate any static on-disk api.token file from prior versions."""
         path = self.config.token_path
-        fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(self.api_token + "\n")
+        try:
+            if path.is_file() and not path.is_symlink():
+                path.unlink()
+        except OSError:
+            pass
 
     def _on_live_event(self, event: dict[str, Any]) -> None:
         self.broker.publish("event", event)
 
     def start(self) -> None:
+        if self._token_socket is not None:
+            try:
+                self._token_socket.start()
+            except OSError as exc:
+                print(f"[sentinel-console] Token socket warning: {exc}", file=sys.stderr)
         if self._enable_journal_watcher:
             self.watcher.start()
         # Prime an immediate sample so the very first HTTP request is populated
@@ -155,6 +443,8 @@ class ConsoleRuntime:
 
     def stop(self) -> None:
         self._stop.set()
+        if self._token_socket is not None:
+            self._token_socket.stop()
         self.watcher.stop()
         if self._sampler_thread and self._sampler_thread.is_alive():
             self._sampler_thread.join(timeout=2.0)
@@ -236,6 +526,7 @@ class ConsoleRuntime:
     def _sampler_loop(self) -> None:
         while not self._stop.is_set():
             t0 = time.monotonic()
+            self.token_rotator.maybe_rotate()
             self._run_sample_safely()
             elapsed = time.monotonic() - t0
             wait_s = max(0.2, self.config.sample_interval_sec - elapsed)
@@ -1030,13 +1321,51 @@ def make_handler(runtime: ConsoleRuntime) -> type[BaseHTTPRequestHandler]:
                 return False
             return True
 
+        def _client_fingerprint(self) -> str:
+            peer_ip = self.client_address[0]
+            peer_port = int(self.client_address[1]) if len(self.client_address) > 1 else 0
+            peer_pid = _resolve_loopback_peer_pid(peer_ip, peer_port, runtime.config.port)
+            ua = (self.headers.get("User-Agent") or "")[:128]
+            ua_hash = hashlib.sha256(ua.encode("utf-8", "replace")).hexdigest()[:12]
+            if peer_pid is not None:
+                return f"{peer_ip}:pid={peer_pid}:{ua_hash}"
+            return f"{peer_ip}:{ua_hash}"
+
+        def _check_actions_rate_limit(self) -> bool:
+            fp = self._client_fingerprint()
+            allowed, retry_after, breaker_tripped = runtime.actions_rate_limiter.check(fp)
+            if not allowed:
+                msg = (
+                    f"Actions circuit breaker tripped; retry after {retry_after}s."
+                    if breaker_tripped
+                    else f"Actions rate limit exceeded (max {ACTIONS_RATE_LIMIT_MAX}/min); retry after {retry_after}s."
+                )
+                self._send_json(
+                    HTTPStatus.TOO_MANY_REQUESTS,
+                    {"error": msg, "circuit_breaker": breaker_tripped, "retry_after": retry_after},
+                    extra_headers={"Retry-After": str(retry_after)},
+                )
+                return False
+            return True
+
         def _check_post_auth(self) -> bool:
+            fp = self._client_fingerprint()
+            is_open, retry_after = runtime.actions_rate_limiter.is_circuit_open(fp)
+            if is_open:
+                self._send_json(
+                    HTTPStatus.TOO_MANY_REQUESTS,
+                    {"error": f"Brute-force circuit breaker active; retry after {retry_after}s.", "circuit_breaker": True, "retry_after": retry_after},
+                    extra_headers={"Retry-After": str(retry_after)},
+                )
+                return False
             origin = (self.headers.get("Origin") or "").strip().lower()
             if origin and origin not in allowed_origins:
+                runtime.actions_rate_limiter.record_auth_failure(fp)
                 self._send_json(HTTPStatus.FORBIDDEN, {"error": "Cross-origin POST rejected."})
                 return False
             token = (self.headers.get("X-Console-Token") or "").strip()
-            if not secrets.compare_digest(token, runtime.api_token):
+            if not runtime.token_rotator.verify(token):
+                runtime.actions_rate_limiter.record_auth_failure(fp)
                 self._send_json(HTTPStatus.UNAUTHORIZED, {"error": "Missing or invalid X-Console-Token."})
                 return False
             return True
@@ -1248,6 +1577,8 @@ def make_handler(runtime: ConsoleRuntime) -> type[BaseHTTPRequestHandler]:
                 return
 
             if path == "/api/v1/actions":
+                if not self._check_actions_rate_limit():
+                    return
                 acts = [a.to_public_dict() for a in runtime.actions.list_actions()]
                 self._send_json(HTTPStatus.OK, {"count": len(acts), "actions": acts})
                 return
@@ -1523,6 +1854,8 @@ def make_handler(runtime: ConsoleRuntime) -> type[BaseHTTPRequestHandler]:
                 return
 
             if path.startswith("/api/v1/actions/") and path.endswith("/launch"):
+                if not self._check_actions_rate_limit():
+                    return
                 action_id = path[len("/api/v1/actions/") : -len("/launch")].strip("/")
                 dry_run = bool(body_data.get("dry_run", False))
                 action_obj = runtime.actions.get_action(action_id)
