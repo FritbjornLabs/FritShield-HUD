@@ -505,6 +505,46 @@ class TestEphemeralTokenAndRateLimiting(unittest.TestCase):
         self.assertTrue(is_open)
         self.assertGreaterEqual(retry2, 1)
 
+    def test_console_dumpable_zero_and_genui_output_secret_redaction(self) -> None:
+        from sentinel_console.genui_engine import normalize_blueprint
+
+        bp = normalize_blueprint(
+            {
+                "title": "Diag Bearer supersecretbearertoken12345",
+                "widgets": [
+                    {
+                        "type": "summary_banner",
+                        "title": "Key AIzaSyDummyTestKey1234567890abcd",
+                        "subtitle": "API_KEY=mysecretvalue12345",
+                    }
+                ],
+            },
+            valid_action_ids=set(),
+        )
+        self.assertNotIn("supersecretbearertoken12345", bp["title"])
+        self.assertIn("[REDACTED]", bp["title"])
+        w0 = bp["widgets"][0]
+        self.assertNotIn("AIzaSyDummyTestKey1234567890abcd", w0["title"])
+        self.assertNotIn("mysecretvalue12345", w0["subtitle"])
+
+        if sys.platform.startswith("linux"):
+            code = (
+                "import ctypes; "
+                "from sentinel_console.server import harden_process_memory_dumpable; "
+                "ok = harden_process_memory_dumpable(); "
+                "libc = ctypes.CDLL('libc.so.6'); "
+                "val = libc.prctl(3, 0, 0, 0, 0); "
+                "assert ok and val == 0, f'ok={ok} val={val}'"
+            )
+            proc = subprocess.run(
+                [sys.executable, "-c", code],
+                cwd=str(REPO_ROOT),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
