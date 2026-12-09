@@ -205,8 +205,16 @@
                             <td>Refuses startup if configured with any non-loopback host (<code>0.0.0.0</code>, LAN IPs, or remote interfaces are rejected; only <code>127.0.0.1</code>, <code>localhost</code>, and <code>::1</code> are permitted).</td>
                         </tr>
                         <tr>
-                            <td><strong>DNS-Rebinding &amp; Origin Defense</strong></td>
-                            <td>Every request verifies a loopback peer address and allowed <code>Host</code> header; state-changing <code>POST</code> routes reject cross-origin requests and require a per-session random <code>X-Console-Token</code> (<code>0600</code> in <code>~/.local/state/sentinel-console/api.token</code>).</td>
+                            <td><strong>Ephemeral Token Rotation &amp; Origin Defense</strong></td>
+                            <td>Every request verifies a loopback peer address and allowed <code>Host</code> header; state-changing <code>POST</code> routes reject cross-origin requests and require an in-memory rotating <code>X-Console-Token</code> (zero static disk storage, exposed only to same-UID processes via <code>SO_PEERCRED</code>-verified <code>/run/user/$(id -u)/sentinel-console.sock</code> or spawned UI child environment).</td>
+                        </tr>
+                        <tr>
+                            <td><strong>Actions Rate-Limiting &amp; Circuit Breaker</strong></td>
+                            <td><code>/api/v1/actions</code> enforces a 60 requests/minute sliding-window rate limiter per client fingerprint (IP, local peer PID, and User-Agent) plus a 60-second brute-force circuit breaker on repeated auth or rate-limit violations.</td>
+                        </tr>
+                        <tr>
+                            <td><strong>Systemd Sandbox &amp; Seccomp Profile</strong></td>
+                            <td><code>sentinel-console.service</code> runs under strict systemd isolation (<code>ProtectSystem=strict</code>, <code>PrivateTmp=true</code>, <code>NoNewPrivileges=true</code>, <code>RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX</code>, and <code>SystemCallFilter=@system-service</code>).</td>
                         </tr>
                         <tr>
                             <td><strong>Allowlisted Action Registry</strong></td>
