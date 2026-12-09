@@ -69,6 +69,11 @@ def validate_loopback_url(url: str) -> str:
     return raw.rstrip("/")
 
 
+def default_token_socket_path() -> Path:
+    runtime_dir = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    return Path(runtime_dir) / "sentinel-console.sock"
+
+
 @dataclass
 class ConsoleConfig:
     host: str = "127.0.0.1"
@@ -80,6 +85,8 @@ class ConsoleConfig:
     bridge_snapshot_path: Path = field(
         default_factory=lambda: Path("/run/sentinel-console-bridge/snapshot.json")
     )
+    token_socket_path: Path | None = field(default_factory=default_token_socket_path)
+    token_rotation_interval_sec: float = 1800.0
     ollama_url: str = "http://127.0.0.1:11434"
     ollama_default_model: str = "gemma4-fast:latest"
     ollama_timeout_sec: float = 120.0
@@ -104,6 +111,8 @@ class ConsoleConfig:
         self.state_dir = Path(self.state_dir)
         self.config_dir = Path(self.config_dir)
         self.bridge_snapshot_path = Path(self.bridge_snapshot_path)
+        self.token_socket_path = Path(self.token_socket_path) if self.token_socket_path else None
+        self.token_rotation_interval_sec = max(60.0, min(86400.0, float(self.token_rotation_interval_sec)))
         self.sentinel_stack_dir = Path(self.sentinel_stack_dir)
         self.console_repo_dir = Path(self.console_repo_dir)
 
@@ -184,5 +193,10 @@ class ConsoleConfig:
             kwargs["state_dir"] = Path(os.environ["SENTINEL_CONSOLE_STATE_DIR"])
         if os.environ.get("SENTINEL_CONSOLE_CONFIG_DIR"):
             kwargs["config_dir"] = Path(os.environ["SENTINEL_CONSOLE_CONFIG_DIR"])
+        if "SENTINEL_CONSOLE_TOKEN_SOCK" in os.environ:
+            raw_sock = os.environ["SENTINEL_CONSOLE_TOKEN_SOCK"].strip()
+            kwargs["token_socket_path"] = Path(raw_sock) if raw_sock else None
+        if "token_rotation_interval_sec" in data:
+            kwargs["token_rotation_interval_sec"] = float(data["token_rotation_interval_sec"])
 
         return cls(**kwargs)
