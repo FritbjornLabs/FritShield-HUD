@@ -213,8 +213,12 @@
                             <td><code>/api/v1/actions</code> enforces a 60 requests/minute sliding-window rate limiter per client fingerprint (IP, local peer PID, and User-Agent) plus a 60-second brute-force circuit breaker on repeated auth or rate-limit violations.</td>
                         </tr>
                         <tr>
-                            <td><strong>Systemd Sandbox &amp; Seccomp Profile</strong></td>
-                            <td><code>sentinel-console.service</code> runs under strict systemd isolation (<code>ProtectSystem=strict</code>, <code>PrivateTmp=true</code>, <code>NoNewPrivileges=true</code>, <code>RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX</code>, and <code>SystemCallFilter=@system-service</code>).</td>
+                            <td><strong>Systemd Sandbox, Anti-Ptrace &amp; GenUI Secret Redaction</strong></td>
+                            <td><code>sentinel-console.service</code> runs under strict systemd isolation (<code>ProtectSystem=strict</code>, <code>PrivateTmp=true</code>, <code>NoNewPrivileges=true</code>, <code>RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX</code>, and <code>SystemCallFilter=@system-service</code>), sets <code>PR_SET_DUMPABLE=0</code> at startup, and scrubs accidental secret patterns from GenUI widget outputs.</td>
+                        </tr>
+                        <tr>
+                            <td><strong>Network, VPN &amp; Tunnels HUD</strong></td>
+                            <td>Live LAN, Tailscale mesh, WireGuard, SSH tunnel &amp; Samba SMBv3 visibility via <code>GET /api/v1/network/tunnels</code> plus one-click Networking Command Deck actions (<code>net-tailscale-status</code>, <code>net-wg-status</code>, <code>net-ufw-status</code>, <code>net-smb-status</code>).</td>
                         </tr>
                         <tr>
                             <td><strong>Allowlisted Action Registry</strong></td>
