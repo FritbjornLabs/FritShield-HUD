@@ -28,7 +28,7 @@ from urllib.parse import parse_qs, urlparse
 from . import __app_name__, __version__
 from .actions import ActionRegistry
 from .bridge_client import BridgeClient
-from .collectors import HostTelemetryCollector
+from .collectors import HostTelemetryCollector, collect_network_tunnels
 from .config import ConsoleConfig
 from .genui_engine import (
     WIDGET_TYPES,
@@ -1242,6 +1242,9 @@ def build_openapi_spec(host: str, port: int) -> dict[str, Any]:
             "/api/v1/monitoring/state": {
                 "get": {"summary": "Current Sentinel monitoring & local AI pause/resume state"},
             },
+            "/api/v1/network/tunnels": {
+                "get": {"summary": "Live LAN interfaces, Tailscale mesh, WireGuard, SSH tunnels, and Samba status"},
+            },
             "/api/v1/monitoring/pause": {
                 "post": {
                     "summary": "Pause Sentinel monitoring & local AI services (Game Mode) via pkexec + user systemd (requires X-Console-Token)"
@@ -1574,6 +1577,10 @@ def make_handler(runtime: ConsoleRuntime) -> type[BaseHTTPRequestHandler]:
 
             if path == "/api/v1/monitoring/state":
                 self._send_json(HTTPStatus.OK, runtime.get_monitoring_state())
+                return
+
+            if path == "/api/v1/network/tunnels":
+                self._send_json(HTTPStatus.OK, collect_network_tunnels())
                 return
 
             if path == "/api/v1/actions":

@@ -468,6 +468,139 @@ def read_knowledge_loop_metrics(
     }
 
 
+def collect_network_tunnels() -> dict[str, Any]:
+    """Collect local LAN interfaces, Tailscale mesh, WireGuard, SSH tunnels, and Samba status."""
+    interfaces: list[dict[str, Any]] = []
+    if shutil.which("ip"):
+        rc, out = _run_quick(["ip", "-j", "addr"], timeout=2.0)
+        if rc == 0 and out:
+            try:
+                raw_ifaces = json.loads(out)
+                if isinstance(raw_ifaces, list):
+                    for iface in raw_ifaces[:16]:
+                        ifname = str(iface.get("ifname", ""))
+                        if ifname == "lo":
+                            continue
+                        v4: list[str] = []
+                        for addr in iface.get("addr_info") or []:
+                            if addr.get("family") == "inet" and addr.get("local"):
+                                v4.append(f"{addr['local']}/{addr.get('prefixlen', '')}")
+                        interfaces.append(
+                            {
+                                "name": ifname,
+                                "state": str(iface.get("operstate", "UNKNOWN")),
+                                "ipv4": v4[:4],
+                            }
+                        )
+            except json.JSONDecodeError:
+                pass
+
+    # Tailscale mesh status
+    ts_info: dict[str, Any] = {
+        "installed": bool(shutil.which("tailscale")),
+        "backend_state": "not_installed",
+        "self_ip": None,
+        "self_hostname": None,
+        "online_peers": 0,
+        "total_peers": 0,
+        "peers": [],
+    }
+    if ts_info["installed"]:
+        rc, out = _run_quick(["tailscale", "status", "--json"], timeout=2.0)
+        if rc == 0 and out:
+            try:
+                ts_raw = json.loads(out)
+                self_node = ts_raw.get("Self") or {}
+                self_ips = self_node.get("TailscaleIPs") or []
+                ts_info["backend_state"] = str(ts_raw.get("BackendState", "Unknown"))
+                ts_info["self_ip"] = self_ips[0] if self_ips else None
+                ts_info["self_hostname"] = str(self_node.get("HostName") or "")
+                peers_map = ts_raw.get("Peer") or {}
+                peers_list: list[dict[str, Any]] = []
+                online_cnt = 0
+                for pdata in peers_map.values():
+                    if not isinstance(pdata, dict):
+                        continue
+                    is_online = bool(pdata.get("Online", False))
+                    if is_online:
+                        online_cnt += 1
+                    p_ips = pdata.get("TailscaleIPs") or []
+                    peers_list.append(
+                        {
+                            "hostname": str(pdata.get("HostName", "")),
+                            "ip": p_ips[0] if p_ips else "",
+                            "os": str(pdata.get("OS", "")),
+                            "online": is_online,
+                        }
+                    )
+                ts_info["online_peers"] = online_cnt
+                ts_info["total_peers"] = len(peers_list)
+                ts_info["peers"] = peers_list[:20]
+            except json.JSONDecodeError:
+                ts_info["backend_state"] = "parse_error"
+
+    # WireGuard status (sysfs + optional wg dump)
+    wg_ifaces: list[str] = []
+    try:
+        with os.scandir("/sys/class/net") as entries:
+            for entry in entries:
+                if entry.name.startswith("wg"):
+                    wg_ifaces.append(entry.name)
+    except OSError:
+        pass
+    wg_info: dict[str, Any] = {
+        "installed": bool(shutil.which("wg")),
+        "interfaces": sorted(wg_ifaces),
+        "active": len(wg_ifaces) > 0,
+    }
+
+    # Active SSH tunnels (-L / -R / -D)
+    ssh_tunnels: list[dict[str, Any]] = []
+    try:
+        with os.scandir("/proc") as proc_entries:
+            for entry in proc_entries:
+                if not entry.name.isdigit():
+                    continue
+                try:
+                    raw_cmd = Path(f"/proc/{entry.name}/cmdline").read_bytes()
+                    parts = [p.decode("utf-8", "replace") for p in raw_cmd.split(b"\x00") if p]
+                    if not parts or os.path.basename(parts[0]) != "ssh":
+                        continue
+                    modes: list[str] = []
+                    for i, tok in enumerate(parts[1:]):
+                        if tok in ("-L", "-R", "-D") or tok.startswith(("-L", "-R", "-D")):
+                            spec = tok[2:] if len(tok) > 2 else (parts[i + 2] if i + 2 < len(parts) else "")
+                            modes.append(f"{tok[:2]} {spec}".strip())
+                    if modes:
+                        ssh_tunnels.append({"pid": int(entry.name), "forwards": modes[:4]})
+                except OSError:
+                    continue
+                if len(ssh_tunnels) >= 20:
+                    break
+    except OSError:
+        pass
+
+    # Samba SMBv3 service & active TCP/445 connections
+    smbd_active = False
+    rc_smb, out_smb = _run_quick(["systemctl", "is-active", "smbd"], timeout=1.5)
+    if rc_smb == 0 and out_smb.strip() == "active":
+        smbd_active = True
+    smb_conns = 0
+    if shutil.which("ss"):
+        rc_ss, out_ss = _run_quick(["ss", "-tnH", "sport", "=", ":445"], timeout=1.5)
+        if rc_ss == 0 and out_ss:
+            smb_conns = len([ln for ln in out_ss.splitlines() if ln.strip()])
+
+    return {
+        "ts": time.time(),
+        "interfaces": interfaces,
+        "tailscale": ts_info,
+        "wireguard": wg_info,
+        "ssh_tunnels": ssh_tunnels,
+        "samba": {"smbd_active": smbd_active, "active_connections": smb_conns},
+    }
+
+
 class HostTelemetryCollector:
     """Stateful collector that computes smooth delta rates (CPU, disk I/O, net RX/TX) and caches slower probes."""
 

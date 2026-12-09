@@ -299,6 +299,47 @@ def default_actions(sentinel_stack_dir: Path, console_repo_dir: Path, local_cach
             cwd=cdir,
             badge="WEBAPP",
         ),
+        # Local & Remote Networking / VPN / Tunnels
+        ConsoleAction(
+            id="net-tailscale-status",
+            label="Tailscale Mesh Status",
+            category="Networking",
+            description="Inspect live Tailscale overlay mesh peers, IPs, and connection health.",
+            command="tailscale status",
+            requires_root=False,
+            confirm=False,
+            badge="VPN",
+        ),
+        ConsoleAction(
+            id="net-wg-status",
+            label="WireGuard Tunnel Status",
+            category="Networking",
+            description="Inspect active WireGuard interfaces, handshakes, and peer transfer stats via pkexec.",
+            command="pkexec /usr/bin/wg show",
+            requires_root=True,
+            confirm=False,
+            badge="WG",
+        ),
+        ConsoleAction(
+            id="net-ufw-status",
+            label="UFW Firewall Rules",
+            category="Networking",
+            description="Inspect active UFW firewall rules scoped to LAN & VPN subnets via pkexec.",
+            command="pkexec /usr/sbin/ufw status verbose",
+            requires_root=True,
+            confirm=False,
+            badge="UFW",
+        ),
+        ConsoleAction(
+            id="net-smb-status",
+            label="Samba SMBv3 Sessions",
+            category="Networking",
+            description="Inspect active encrypted SMBv3 file-sharing sessions from Windows 10 / Linux peers via pkexec.",
+            command="pkexec /usr/bin/smbstatus -b",
+            requires_root=True,
+            confirm=False,
+            badge="SMB3",
+        ),
     ]
 
 
