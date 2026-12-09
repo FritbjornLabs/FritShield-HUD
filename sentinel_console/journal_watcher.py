@@ -371,6 +371,7 @@ class JournalWatcher:
         self.on_event = on_event
         self._stop = threading.Event()
         self._threads: list[threading.Thread] = []
+        self._procs_lock = threading.Lock()
         self._procs: list[subprocess.Popen[str]] = []
         self._pulse_lock = threading.Lock()
         self._pending_pulse = {"anomalies_seen": 0, "edr_events": 0, "scans_seen": 0}
@@ -424,7 +425,9 @@ class JournalWatcher:
 
     def stop(self) -> None:
         self._stop.set()
-        for proc in list(self._procs):
+        with self._procs_lock:
+            procs = list(self._procs)
+        for proc in procs:
             try:
                 proc.terminate()
             except Exception:
@@ -540,8 +543,11 @@ class JournalWatcher:
             pass
 
     def _follow_loop(self, cmd: list[str], source: str) -> None:
+        consecutive_failures = 0
         while not self._stop.is_set():
             proc: subprocess.Popen[str] | None = None
+            lines_seen = 0
+            failed = False
             try:
                 proc = subprocess.Popen(
                     cmd,
@@ -550,22 +556,44 @@ class JournalWatcher:
                     text=True,
                     bufsize=1,
                 )
-                self._procs.append(proc)
+                with self._procs_lock:
+                    self._procs.append(proc)
                 assert proc.stdout is not None
                 for line in proc.stdout:
                     if self._stop.is_set():
                         break
+                    lines_seen += 1
+                    consecutive_failures = 0
                     self._handle_json_line(line, source=source, live=True)
+                if not self._stop.is_set():
+                    rc = proc.poll()
+                    if rc is None:
+                        try:
+                            rc = proc.wait(timeout=2)
+                        except Exception:
+                            rc = -1
+                    if rc != 0 or lines_seen == 0:
+                        failed = True
             except Exception:
-                pass
+                failed = True
             finally:
                 if proc is not None:
                     try:
                         proc.terminate()
                         proc.wait(timeout=2)
                     except Exception:
-                        pass
-                    if proc in self._procs:
-                        self._procs.remove(proc)
+                        try:
+                            proc.kill()
+                        except Exception:
+                            pass
+                    with self._procs_lock:
+                        if proc in self._procs:
+                            self._procs.remove(proc)
             if not self._stop.is_set():
-                self._stop.wait(3.0)
+                if failed:
+                    consecutive_failures += 1
+                    wait_s = min(60.0, 3.0 * (2 ** min(consecutive_failures - 1, 5)))
+                else:
+                    consecutive_failures = 0
+                    wait_s = 3.0
+                self._stop.wait(wait_s)

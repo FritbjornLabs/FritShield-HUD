@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import mimetypes
 import os
 import queue
@@ -35,6 +36,9 @@ from .journal_watcher import JournalWatcher
 from .storage import TelemetryStore
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
+MAX_POST_BYTES = 262144
+GENUI_COOLDOWN_SEC = 2.0
+ACTION_COOLDOWN_SEC = 2.0
 
 
 class SSEBroker:
@@ -115,6 +119,18 @@ class ConsoleRuntime:
         self._cooldown_override: dict[str, Any] | None = None
         self._sampler_thread: threading.Thread | None = None
 
+        self._health_lock = threading.Lock()
+        self._degraded: bool = False
+        self._last_sample_error: str | None = None
+        self._consecutive_sample_errors: int = 0
+
+        self._genui_sem = threading.Semaphore(1)
+        self._genui_cooldown_lock = threading.Lock()
+        self._last_genui_ts: float = -10.0
+        self._pkexec_lock = threading.Lock()
+        self._action_cooldown_lock = threading.Lock()
+        self._action_last_ts: dict[str, float] = {}
+
     def _write_token_file(self) -> None:
         self.config.state_dir.mkdir(parents=True, exist_ok=True)
         path = self.config.token_path
@@ -129,7 +145,7 @@ class ConsoleRuntime:
         if self._enable_journal_watcher:
             self.watcher.start()
         # Prime an immediate sample so the very first HTTP request is populated
-        self._sample_once()
+        self._run_sample_safely()
         self._sampler_thread = threading.Thread(
             target=self._sampler_loop,
             daemon=True,
@@ -194,13 +210,33 @@ class ConsoleRuntime:
         self.broker.publish("telemetry", full_payload)
         return full_payload
 
+    def _run_sample_safely(self) -> None:
+        try:
+            self._sample_once()
+            with self._health_lock:
+                self._degraded = False
+                self._last_sample_error = None
+                self._consecutive_sample_errors = 0
+        except Exception as exc:
+            err_msg = f"{type(exc).__name__}: {exc}"
+            print(f"[sentinel-console] Telemetry sampler error: {err_msg}", file=sys.stderr, flush=True)
+            with self._health_lock:
+                self._degraded = True
+                self._last_sample_error = err_msg[:300]
+                self._consecutive_sample_errors += 1
+
+    def get_health_status(self) -> dict[str, Any]:
+        with self._health_lock:
+            return {
+                "degraded": self._degraded,
+                "last_sample_error": self._last_sample_error,
+                "consecutive_sample_errors": self._consecutive_sample_errors,
+            }
+
     def _sampler_loop(self) -> None:
         while not self._stop.is_set():
             t0 = time.monotonic()
-            try:
-                self._sample_once()
-            except Exception:
-                pass
+            self._run_sample_safely()
             elapsed = time.monotonic() - t0
             wait_s = max(0.2, self.config.sample_interval_sec - elapsed)
             self._stop.wait(wait_s)
@@ -985,7 +1021,11 @@ def make_handler(runtime: ConsoleRuntime) -> type[BaseHTTPRequestHandler]:
                 self._send_json(HTTPStatus.FORBIDDEN, {"error": "Local loopback connections only."})
                 return False
             host_hdr = (self.headers.get("Host") or "").strip().lower()
-            if host_hdr and host_hdr not in allowed_hosts:
+            if self.request_version == "HTTP/1.1":
+                if not host_hdr or host_hdr not in allowed_hosts:
+                    self._send_json(HTTPStatus.FORBIDDEN, {"error": "Missing or invalid Host header (DNS rebinding protection)."})
+                    return False
+            elif host_hdr and host_hdr not in allowed_hosts:
                 self._send_json(HTTPStatus.FORBIDDEN, {"error": "Invalid Host header (DNS rebinding protection)."})
                 return False
             return True
@@ -1013,11 +1053,19 @@ def make_handler(runtime: ConsoleRuntime) -> type[BaseHTTPRequestHandler]:
             if content_length is not None:
                 self.send_header("Content-Length", str(content_length))
 
-        def _send_json(self, status: HTTPStatus, payload: Any) -> None:
+        def _send_json(
+            self,
+            status: HTTPStatus,
+            payload: Any,
+            extra_headers: dict[str, str] | None = None,
+        ) -> None:
             body = json.dumps(payload, separators=(",", ":")).encode("utf-8")
             self.send_response(status)
             self._send_common_headers("application/json; charset=utf-8", len(body))
             self.send_header("Cache-Control", "no-store")
+            if extra_headers:
+                for k, v in extra_headers.items():
+                    self.send_header(k, v)
             self.end_headers()
             self.wfile.write(body)
 
@@ -1098,10 +1146,14 @@ def make_handler(runtime: ConsoleRuntime) -> type[BaseHTTPRequestHandler]:
             qs = parse_qs(parsed.query)
 
             if path == "/api/v1/health":
+                health_state = runtime.get_health_status()
                 self._send_json(
                     HTTPStatus.OK,
                     {
                         "ok": True,
+                        "degraded": health_state["degraded"],
+                        "last_sample_error": health_state["last_sample_error"],
+                        "consecutive_sample_errors": health_state["consecutive_sample_errors"],
                         "app": __app_name__,
                         "version": __version__,
                         "bind": f"{runtime.config.host}:{runtime.config.port}",
@@ -1125,8 +1177,17 @@ def make_handler(runtime: ConsoleRuntime) -> type[BaseHTTPRequestHandler]:
                 return
 
             if path == "/api/v1/telemetry/history":
-                window = int((qs.get("window") or ["300"])[0])
-                max_points = int((qs.get("max_points") or ["360"])[0])
+                try:
+                    window = int((qs.get("window") or ["300"])[0])
+                    max_points = int((qs.get("max_points") or ["360"])[0])
+                except ValueError:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Parameters 'window' and 'max_points' must be integers."})
+                    return
+                if window <= 0 or max_points <= 0:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Parameters 'window' and 'max_points' must be positive integers."})
+                    return
+                window = min(86400, window)
+                max_points = min(2000, max_points)
                 points = runtime.store.get_metric_history(window_sec=window, max_points=max_points)
                 self._send_json(HTTPStatus.OK, {"window_sec": window, "count": len(points), "points": points})
                 return
@@ -1135,7 +1196,13 @@ def make_handler(runtime: ConsoleRuntime) -> type[BaseHTTPRequestHandler]:
                 try:
                     limit = int((qs.get("limit") or ["150"])[0])
                 except ValueError:
-                    limit = 150
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Parameter 'limit' must be an integer."})
+                    return
+                if limit <= 0:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Parameter 'limit' must be a positive integer."})
+                    return
+                limit = min(1000, limit)
+
                 source = (qs.get("source") or ["all"])[0]
                 category = (qs.get("category") or ["all"])[0]
                 severity = (qs.get("severity") or ["all"])[0]
@@ -1145,10 +1212,14 @@ def make_handler(runtime: ConsoleRuntime) -> type[BaseHTTPRequestHandler]:
                 if raw_since and raw_since != "all":
                     try:
                         since_sec = int(raw_since)
-                        if since_sec > 0:
-                            since_ts = time.time() - since_sec
                     except ValueError:
-                        since_ts = None
+                        self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Parameter 'since_sec' must be an integer or 'all'."})
+                        return
+                    if since_sec < 0:
+                        self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Parameter 'since_sec' must be non-negative."})
+                        return
+                    if since_sec > 0:
+                        since_ts = time.time() - min(since_sec, 365 * 86400)
                 events = runtime.store.list_events(
                     limit=limit,
                     source=source,
@@ -1231,14 +1302,31 @@ def make_handler(runtime: ConsoleRuntime) -> type[BaseHTTPRequestHandler]:
             parsed = urlparse(self.path)
             path = parsed.path
 
-            content_len = int(self.headers.get("Content-Length") or "0")
+            raw_cl = self.headers.get("Content-Length")
+            if raw_cl is None or raw_cl.strip() == "":
+                content_len = 0
+            else:
+                try:
+                    content_len = int(raw_cl.strip())
+                except ValueError:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Invalid Content-Length header."})
+                    return
+
+            if content_len < 0:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Invalid negative Content-Length header."})
+                return
+
             body_data: dict[str, Any] = {}
-            if content_len > 262144:
+            if content_len > MAX_POST_BYTES:
                 self._send_json(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"error": "Request body too large"})
                 return
             if content_len > 0:
                 try:
-                    raw_body = json.loads(self.rfile.read(content_len).decode("utf-8"))
+                    raw_bytes = self.rfile.read(content_len)
+                    if len(raw_bytes) != content_len:
+                        self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Incomplete request body"})
+                        return
+                    raw_body = json.loads(raw_bytes.decode("utf-8"))
                     if not isinstance(raw_body, dict):
                         self._send_json(HTTPStatus.BAD_REQUEST, {"error": "JSON object expected"})
                         return
@@ -1263,24 +1351,49 @@ def make_handler(runtime: ConsoleRuntime) -> type[BaseHTTPRequestHandler]:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Please enter a HUD prompt or use Auto-Compose."})
                     return
 
-                snap = runtime.current_snapshot()
-                recent_events = runtime.store.list_events(limit=12)
-                acts = [a.to_public_dict() for a in runtime.actions.list_actions()]
-                try:
-                    result = runtime.genui.generate_blueprint(
-                        prompt=prompt,
-                        snapshot=snap,
-                        recent_events=recent_events,
-                        actions=acts,
-                        model=model,
-                        mode=mode,
-                        current_blueprint=current_bp,
-                        think=think,
-                        auto_compose=auto_compose,
+                if not runtime._genui_sem.acquire(blocking=False):
+                    self._send_json(
+                        HTTPStatus.TOO_MANY_REQUESTS,
+                        {"ok": False, "error": "Another GenUI generation request is already running."},
+                        extra_headers={"Retry-After": "2"},
                     )
-                except Exception as exc:
-                    self._send_json(HTTPStatus.BAD_GATEWAY, {"ok": False, "error": str(exc)})
                     return
+
+                try:
+                    with runtime._genui_cooldown_lock:
+                        elapsed = time.monotonic() - runtime._last_genui_ts
+                        if elapsed < GENUI_COOLDOWN_SEC:
+                            retry_after = str(max(1, int(math.ceil(GENUI_COOLDOWN_SEC - elapsed))))
+                            self._send_json(
+                                HTTPStatus.TOO_MANY_REQUESTS,
+                                {"ok": False, "error": f"GenUI rate limited; retry after {retry_after}s."},
+                                extra_headers={"Retry-After": retry_after},
+                            )
+                            return
+
+                    snap = runtime.current_snapshot()
+                    recent_events = runtime.store.list_events(limit=12)
+                    acts = [a.to_public_dict() for a in runtime.actions.list_actions()]
+                    try:
+                        result = runtime.genui.generate_blueprint(
+                            prompt=prompt,
+                            snapshot=snap,
+                            recent_events=recent_events,
+                            actions=acts,
+                            model=model,
+                            mode=mode,
+                            current_blueprint=current_bp,
+                            think=think,
+                            auto_compose=auto_compose,
+                        )
+                    except Exception as exc:
+                        self._send_json(HTTPStatus.BAD_GATEWAY, {"ok": False, "error": str(exc)})
+                        return
+                    finally:
+                        with runtime._genui_cooldown_lock:
+                            runtime._last_genui_ts = time.monotonic()
+                finally:
+                    runtime._genui_sem.release()
 
                 bp = result["blueprint"]
                 meta = result["meta"]
@@ -1341,6 +1454,12 @@ def make_handler(runtime: ConsoleRuntime) -> type[BaseHTTPRequestHandler]:
                         return
                     secs_val = raw_secs
                 dry_run = bool(body_data.get("dry_run", False))
+                if not dry_run and not runtime._pkexec_lock.acquire(blocking=False):
+                    self._send_json(
+                        HTTPStatus.CONFLICT,
+                        {"ok": False, "error": "Another privileged control operation is already in progress."},
+                    )
+                    return
                 try:
                     result = runtime.apply_ai_cooldown(
                         enabled=body_data["enabled"],
@@ -1353,6 +1472,9 @@ def make_handler(runtime: ConsoleRuntime) -> type[BaseHTTPRequestHandler]:
                 except Exception as exc:
                     self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc)})
                     return
+                finally:
+                    if not dry_run:
+                        runtime._pkexec_lock.release()
 
                 if result.get("cancelled"):
                     self._send_json(HTTPStatus.FORBIDDEN, result)
@@ -1366,6 +1488,12 @@ def make_handler(runtime: ConsoleRuntime) -> type[BaseHTTPRequestHandler]:
             if path in ("/api/v1/monitoring/pause", "/api/v1/monitoring/resume"):
                 action = "pause" if path.endswith("/pause") else "resume"
                 dry_run = bool(body_data.get("dry_run", False))
+                if not dry_run and not runtime._pkexec_lock.acquire(blocking=False):
+                    self._send_json(
+                        HTTPStatus.CONFLICT,
+                        {"ok": False, "error": "Another privileged control operation is already in progress."},
+                    )
+                    return
                 try:
                     result = runtime.apply_monitoring_mode(
                         action=action,
@@ -1381,6 +1509,9 @@ def make_handler(runtime: ConsoleRuntime) -> type[BaseHTTPRequestHandler]:
                 except Exception as exc:
                     self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc)})
                     return
+                finally:
+                    if not dry_run:
+                        runtime._pkexec_lock.release()
 
                 if result.get("cancelled"):
                     self._send_json(HTTPStatus.FORBIDDEN, result)
@@ -1394,6 +1525,34 @@ def make_handler(runtime: ConsoleRuntime) -> type[BaseHTTPRequestHandler]:
             if path.startswith("/api/v1/actions/") and path.endswith("/launch"):
                 action_id = path[len("/api/v1/actions/") : -len("/launch")].strip("/")
                 dry_run = bool(body_data.get("dry_run", False))
+                action_obj = runtime.actions.get_action(action_id)
+                if not action_obj:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"error": f"Unknown action id: {action_id}"})
+                    return
+                if action_obj.confirm and not dry_run and body_data.get("confirmed") is not True:
+                    self._send_json(
+                        HTTPStatus.BAD_REQUEST,
+                        {"error": f"Action '{action_id}' requires explicit confirmation (confirmed: true)."},
+                    )
+                    return
+
+                if not dry_run:
+                    with runtime._action_cooldown_lock:
+                        now_m = time.monotonic()
+                        last_ts = runtime._action_last_ts.get(action_id, -10.0)
+                        elapsed = now_m - last_ts
+                        if elapsed < ACTION_COOLDOWN_SEC:
+                            retry_after = str(max(1, int(math.ceil(ACTION_COOLDOWN_SEC - elapsed))))
+                            self._send_json(
+                                HTTPStatus.TOO_MANY_REQUESTS,
+                                {"error": f"Action '{action_id}' is cooling down; retry after {retry_after}s."},
+                                extra_headers={"Retry-After": retry_after},
+                            )
+                            return
+                        if len(runtime._action_last_ts) > 256:
+                            runtime._action_last_ts.clear()
+                        runtime._action_last_ts[action_id] = now_m
+
                 try:
                     result = runtime.actions.launch(action_id, dry_run=dry_run)
                 except KeyError as exc:

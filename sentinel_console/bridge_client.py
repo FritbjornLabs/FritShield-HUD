@@ -3,9 +3,24 @@
 from __future__ import annotations
 
 import json
+import math
+import os
+import stat
 import time
 from pathlib import Path
 from typing import Any
+
+MAX_SNAPSHOT_BYTES = 2 * 1024 * 1024  # 2 MiB upper bound on snapshot JSON reads
+
+
+def _safe_float(value: Any, default: float = 0.0) -> float:
+    if isinstance(value, bool):
+        return default
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError):
+        return default
+    return parsed if math.isfinite(parsed) else default
 
 
 class BridgeClient:
@@ -16,10 +31,25 @@ class BridgeClient:
         self.local_cache_path = Path(local_cache_path)
 
     def _load_file(self, path: Path) -> dict[str, Any] | None:
-        if not path.is_file():
+        if path.is_symlink():
+            return None
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+        try:
+            fd = os.open(str(path), flags)
+        except OSError:
             return None
         try:
-            raw = json.loads(path.read_text(encoding="utf-8"))
+            with os.fdopen(fd, "rb") as fh:
+                st = os.fstat(fh.fileno())
+                if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_SNAPSHOT_BYTES:
+                    return None
+                raw_bytes = fh.read(MAX_SNAPSHOT_BYTES + 1)
+        except OSError:
+            return None
+        if len(raw_bytes) > MAX_SNAPSHOT_BYTES:
+            return None
+        try:
+            raw = json.loads(raw_bytes.decode("utf-8"))
             if isinstance(raw, dict):
                 return raw
         except Exception:
@@ -29,6 +59,7 @@ class BridgeClient:
     def read(self) -> dict[str, Any]:
         """Return latest bridge snapshot metadata and sanitized Sentinel Stack deep metrics."""
         now = time.time()
+        bridge_installed = self.bridge_snapshot_path.is_file() and not self.bridge_snapshot_path.is_symlink()
         bridge_data = self._load_file(self.bridge_snapshot_path)
         cache_data = self._load_file(self.local_cache_path)
 
@@ -36,8 +67,8 @@ class BridgeClient:
         source = "none"
 
         if bridge_data and cache_data:
-            b_ts = float(bridge_data.get("collected_at", 0))
-            c_ts = float(cache_data.get("collected_at", 0))
+            b_ts = _safe_float(bridge_data.get("collected_at", 0))
+            c_ts = _safe_float(cache_data.get("collected_at", 0))
             if b_ts >= c_ts:
                 chosen = bridge_data
                 source = "systemd-bridge"
@@ -55,7 +86,7 @@ class BridgeClient:
             return {
                 "connected": False,
                 "source": "none",
-                "bridge_installed": self.bridge_snapshot_path.is_file(),
+                "bridge_installed": bridge_installed,
                 "stale": True,
                 "age_sec": None,
                 "status": None,
@@ -64,14 +95,14 @@ class BridgeClient:
                 "knowledge_gaps": None,
             }
 
-        collected_at = float(chosen.get("collected_at", 0))
+        collected_at = _safe_float(chosen.get("collected_at", 0))
         age_sec = max(0.0, now - collected_at) if collected_at > 0 else None
         stale = (age_sec is None) or (source == "systemd-bridge" and age_sec > 180) or (source == "on-demand-snapshot" and age_sec > 3600)
 
         return {
             "connected": True,
             "source": source,
-            "bridge_installed": self.bridge_snapshot_path.is_file(),
+            "bridge_installed": bridge_installed,
             "stale": stale,
             "collected_at": collected_at,
             "age_sec": round(age_sec, 1) if age_sec is not None else None,

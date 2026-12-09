@@ -530,13 +530,16 @@ class TelemetryStore:
 
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         if needs_post_filter:
+            # Bound post-filtered cursor scans so rare events behind noisy logs are found without OOM/full-table scans
+            max_scan_rows = max(limit * 50, 5000)
             query = f"""
                 SELECT id, ts, source, severity, category, title, message, details_json
                 FROM events
                 {where}
                 ORDER BY ts DESC, id DESC
+                LIMIT ?
             """
-            exec_params = tuple(params)
+            exec_params = (*params, max_scan_rows)
         else:
             query = f"""
                 SELECT id, ts, source, severity, category, title, message, details_json

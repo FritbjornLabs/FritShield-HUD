@@ -14,6 +14,8 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
+from .config import validate_loopback_url
+
 
 def _run_quick(cmd: list[str], timeout: float = 2.5) -> tuple[int, str]:
     try:
@@ -290,12 +292,15 @@ def _read_systemd_services(services: list[str], user_timers: list[str]) -> list[
 
 
 def _read_ollama_status(ollama_url: str) -> dict[str, Any]:
-    base = ollama_url.rstrip("/")
     res: dict[str, Any] = {
         "reachable": False,
         "installed_models": [],
         "running_models": [],
     }
+    try:
+        base = validate_loopback_url(ollama_url)
+    except ValueError:
+        return res
     try:
         with urllib.request.urlopen(f"{base}/api/tags", timeout=1.5) as resp:
             if resp.status == 200:
@@ -330,30 +335,33 @@ def _read_ollama_status(ollama_url: str) -> dict[str, Any]:
     return res
 
 
-def _count_jsonl_entries(path: Path) -> tuple[int, list[dict[str, str]]]:
-    if not path.is_file():
+def _count_jsonl_entries(path: Path, max_lines: int = 50000) -> tuple[int, list[dict[str, str]]]:
+    if not path.is_file() or path.is_symlink():
         return 0, []
     count = 0
     recent: list[dict[str, str]] = []
     try:
-        for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                obj = json.loads(line)
-                if isinstance(obj, dict):
-                    count += 1
-                    recent.append(
-                        {
-                            "topic": str(obj.get("topic") or "unknown")[:120],
-                            "anomaly_code": str(obj.get("anomaly_code") or "")[:80],
-                            "source": str(obj.get("source") or "unknown")[:60],
-                            "timestamp_utc": str(obj.get("timestamp_utc") or "")[:40],
-                        }
-                    )
-            except Exception:
-                continue
+        with path.open("r", encoding="utf-8", errors="replace") as fh:
+            for idx, raw_line in enumerate(fh):
+                if idx >= max_lines:
+                    break
+                line = raw_line.strip()
+                if not line:
+                    continue
+                try:
+                    obj = json.loads(line)
+                    if isinstance(obj, dict):
+                        count += 1
+                        recent.append(
+                            {
+                                "topic": str(obj.get("topic") or "unknown")[:120],
+                                "anomaly_code": str(obj.get("anomaly_code") or "")[:80],
+                                "source": str(obj.get("source") or "unknown")[:60],
+                                "timestamp_utc": str(obj.get("timestamp_utc") or "")[:40],
+                            }
+                        )
+                except Exception:
+                    continue
     except OSError:
         return 0, []
     return count, recent[-6:]

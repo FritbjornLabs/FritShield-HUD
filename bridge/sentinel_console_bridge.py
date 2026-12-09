@@ -16,6 +16,8 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -30,45 +32,143 @@ SYSTEM_RESOLVED_GAPS_FILE = Path("/var/lib/sentinel-healer/knowledge_gaps.resolv
 SYSTEM_ESCALATION_FILE = Path("/var/lib/sentinel-healer/knowledge_gap_escalation.json")
 SYSTEM_CONFIG_FILE = Path("/etc/sentinel-healer/sentinel_config.json")
 
+MAX_JSON_BYTES = 2 * 1024 * 1024  # 2 MiB cap for JSON status/config files
+MAX_JSONL_BYTES = 5 * 1024 * 1024  # 5 MiB cap for JSONL gap logs
+MAX_CMD_OUTPUT_BYTES = 2 * 1024 * 1024  # 2 MiB cap for subprocess stdout
+
+_PEM_KEY_RE = re.compile(
+    r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----"
+)
+_TELEGRAM_TOKEN_RE = re.compile(r"\b\d{7,12}:[A-Za-z0-9_-]{30,}\b")
+_GOOGLE_API_KEY_RE = re.compile(r"\bAIza[0-9A-Za-z_-]{20,}\b")
+_AUTH_BEARER_RE = re.compile(
+    r"(?i)(authorization\s*[:=]\s*bearer\s+|bearer\s+)[A-Za-z0-9._~+/=-]{8,}"
+)
+_KV_SECRET_RE = re.compile(
+    r"(?i)\b(HOST_PASSWORD|SSH_PASSWORD|GEMINI_API_KEY|TELEGRAM_BOT_TOKEN|"
+    r"ALERT_WEBHOOK_SECRET|NTFY_TOKEN|webhook_hmac_secret|ntfy_token|"
+    r"bot_token|api_key|password|passwd|secret|token)\b"
+    r"(\s*[:=]\s*)"
+    r"(\"[^\"\r\n]*\"|'[^'\r\n]*'|[^\s,;}\]]+)"
+)
+_SENSITIVE_DICT_KEYS = frozenset(
+    {
+        "password",
+        "passwd",
+        "host_password",
+        "ssh_password",
+        "secret",
+        "webhook_hmac_secret",
+        "alert_webhook_secret",
+        "api_key",
+        "gemini_api_key",
+        "bot_token",
+        "telegram_bot_token",
+        "ntfy_token",
+        "auth_token",
+        "access_token",
+        "private_key",
+        "authorization",
+    }
+)
+
+
+def redact_secrets(text: str) -> str:
+    """Mask API keys, bot tokens, passwords, Bearer tokens, and PEM keys."""
+    if not text:
+        return text
+    masked = _PEM_KEY_RE.sub("[REDACTED_PRIVATE_KEY]", text)
+    masked = _TELEGRAM_TOKEN_RE.sub("[REDACTED_TELEGRAM_TOKEN]", masked)
+    masked = _GOOGLE_API_KEY_RE.sub("[REDACTED_API_KEY]", masked)
+    masked = _AUTH_BEARER_RE.sub(r"\1[REDACTED]", masked)
+    masked = _KV_SECRET_RE.sub(r"\1\2[REDACTED]", masked)
+    return masked
+
+
+def redact_payload(value: Any) -> Any:
+    """Recursively redact sensitive keys and secret patterns in JSON-serializable structures."""
+    if isinstance(value, str):
+        return redact_secrets(value)
+    if isinstance(value, list):
+        return [redact_payload(item) for item in value]
+    if isinstance(value, dict):
+        out: dict[str, Any] = {}
+        for k, v in value.items():
+            key_str = str(k)
+            key_low = key_str.lower()
+            if (
+                key_low in _SENSITIVE_DICT_KEYS
+                or key_low.endswith(("_secret", "_password", "_api_key", "_token"))
+            ) and isinstance(v, str) and v:
+                out[key_str] = "[REDACTED]"
+            else:
+                out[key_str] = redact_payload(v)
+        return out
+    return value
+
+
+def _read_text_bounded(path: Path, max_bytes: int) -> str | None:
+    """Read a regular, non-symlink file up to max_bytes without following symlinks."""
+    if path.is_symlink():
+        return None
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(str(path), flags)
+    except OSError:
+        return None
+    try:
+        with os.fdopen(fd, "rb") as fh:
+            st = os.fstat(fh.fileno())
+            if not stat.S_ISREG(st.st_mode) or st.st_size > max_bytes:
+                return None
+            raw = fh.read(max_bytes + 1)
+    except OSError:
+        return None
+    if len(raw) > max_bytes:
+        return None
+    return raw.decode("utf-8", errors="replace")
+
 
 def _count_jsonl(path: Path, *, max_entries: int = 50) -> tuple[int, list[dict[str, str]], list[dict[str, Any]]]:
-    if not path.is_file():
+    text = _read_text_bounded(path, MAX_JSONL_BYTES)
+    if text is None:
         return 0, [], []
     count = 0
     recent: list[dict[str, str]] = []
     entries: list[dict[str, Any]] = []
-    try:
-        for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                obj = json.loads(line)
-                if isinstance(obj, dict):
-                    count += 1
-                    item_short = {
-                        "topic": str(obj.get("topic") or "unknown")[:120],
-                        "anomaly_code": str(obj.get("anomaly_code") or "")[:80],
-                        "source": str(obj.get("source") or "unknown")[:60],
-                        "timestamp_utc": str(obj.get("timestamp_utc") or "")[:40],
-                    }
-                    recent.append(item_short)
+    for line in text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            obj = json.loads(line)
+            if isinstance(obj, dict):
+                count += 1
+                item_short = {
+                    "topic": redact_secrets(str(obj.get("topic") or "unknown"))[:120],
+                    "anomaly_code": redact_secrets(str(obj.get("anomaly_code") or ""))[:80],
+                    "source": redact_secrets(str(obj.get("source") or "unknown"))[:60],
+                    "timestamp_utc": str(obj.get("timestamp_utc") or "")[:40],
+                }
+                recent.append(item_short)
+                if max_entries > 0:
+                    avoided = obj.get("avoided_guess")
+                    attempted = obj.get("attempted_action")
+                    rec_update = obj.get("recommended_skill_update")
                     entries.append(
                         {
                             **item_short,
-                            "component": str(obj.get("component") or "")[:120],
+                            "component": redact_secrets(str(obj.get("component") or ""))[:120],
                             "model": str(obj.get("model") or "")[:60],
-                            "what_was_unknown": str(obj.get("what_was_unknown") or "")[:300],
-                            "avoided_guess": str(obj.get("avoided_guess") or "")[:240] or None,
-                            "attempted_action": str(obj.get("attempted_action") or "")[:200] or None,
-                            "recommended_skill_update": str(obj.get("recommended_skill_update") or "")[:300] or None,
+                            "what_was_unknown": redact_secrets(str(obj.get("what_was_unknown") or ""))[:300],
+                            "avoided_guess": redact_secrets(str(avoided))[:240] if avoided else None,
+                            "attempted_action": redact_secrets(str(attempted))[:200] if attempted else None,
+                            "recommended_skill_update": redact_secrets(str(rec_update))[:300] if rec_update else None,
                         }
                     )
-            except Exception:
-                continue
-    except OSError:
-        return 0, [], []
-    return count, recent[-6:], entries[-max_entries:]
+        except Exception:
+            continue
+    return count, recent[-6:], entries[-max_entries:] if max_entries > 0 else []
 
 
 def collect_knowledge_gap_bridge_metrics(
@@ -83,29 +183,31 @@ def collect_knowledge_gap_bridge_metrics(
     escalation_active = False
     escalation_ts = None
     escalation_skills: list[str] = []
-    if escalation_file.is_file():
+    esc_text = _read_text_bounded(escalation_file, MAX_JSON_BYTES)
+    if esc_text is not None:
         try:
-            esc = json.loads(escalation_file.read_text(encoding="utf-8"))
+            esc = json.loads(esc_text)
             if isinstance(esc, dict):
                 escalation_active = int(esc.get("unique_gap_count", 0)) > 0
                 escalation_ts = esc.get("generated_utc")
                 by_skill = esc.get("gaps_by_skill") or {}
                 if isinstance(by_skill, dict):
-                    escalation_skills = sorted(str(k) for k in by_skill.keys())[:8]
+                    escalation_skills = sorted(redact_secrets(str(k)) for k in by_skill.keys())[:8]
         except Exception:
             pass
 
     threshold = None
     target = None
-    if config_file.is_file():
+    cfg_text = _read_text_bounded(config_file, MAX_JSON_BYTES)
+    if cfg_text is not None:
         try:
-            cfg = json.loads(config_file.read_text(encoding="utf-8"))
+            cfg = json.loads(cfg_text)
             ai_cfg = cfg.get("ai_advisor") if isinstance(cfg, dict) else None
             if isinstance(ai_cfg, dict):
                 if "knowledge_gap_escalate_threshold" in ai_cfg:
                     threshold = int(ai_cfg["knowledge_gap_escalate_threshold"])
                 if "knowledge_gap_escalate_target" in ai_cfg:
-                    target = str(ai_cfg["knowledge_gap_escalate_target"])
+                    target = redact_secrets(str(ai_cfg["knowledge_gap_escalate_target"]))
         except Exception:
             pass
 
@@ -122,6 +224,36 @@ def collect_knowledge_gap_bridge_metrics(
     }
 
 
+def _extract_json_from_output(out: str) -> Any | None:
+    """Parse JSON from command stdout, safely stripping prefixed non-JSON log lines."""
+    if not out or len(out) > MAX_CMD_OUTPUT_BYTES:
+        return None
+    try:
+        return json.loads(out)
+    except json.JSONDecodeError:
+        pass
+
+    decoder = json.JSONDecoder()
+    offset = 0
+    last_obj: Any = None
+    found = False
+    for line in out.splitlines(keepends=True):
+        stripped = line.lstrip()
+        if stripped.startswith(("{", "[")):
+            start_idx = offset + (len(line) - len(stripped))
+            try:
+                obj, end_idx = decoder.raw_decode(out, start_idx)
+                if isinstance(obj, (dict, list)):
+                    if not out[end_idx:].strip():
+                        return obj
+                    last_obj = obj
+                    found = True
+            except json.JSONDecodeError:
+                pass
+        offset += len(line)
+    return last_obj if found else None
+
+
 def run_json_cmd(args: list[str], timeout: int = 15) -> Any | None:
     try:
         proc = subprocess.run(
@@ -132,9 +264,7 @@ def run_json_cmd(args: list[str], timeout: int = 15) -> Any | None:
             check=False,
         )
         out = (proc.stdout or "").strip()
-        if not out:
-            return None
-        return json.loads(out)
+        return _extract_json_from_output(out)
     except Exception:
         return None
 
@@ -152,8 +282,8 @@ def sanitize_advice(items: Any) -> list[dict[str, Any]]:
                 "status": item.get("status", "pending"),
                 "severity": item.get("severity", "info"),
                 "timestamp": item.get("timestamp"),
-                "root_cause": str(item.get("root_cause", item.get("summary", "")))[:240],
-                "component": str(item.get("component", ""))[:120],
+                "root_cause": redact_secrets(str(item.get("root_cause", item.get("summary", ""))))[:240],
+                "component": redact_secrets(str(item.get("component", "")))[:120],
             }
         )
     return cleaned
@@ -162,20 +292,22 @@ def sanitize_advice(items: Any) -> list[dict[str, Any]]:
 def collect_snapshot(sentinel_bin: Path = SENTINEL_BIN) -> dict[str, Any]:
     now = time.time()
     if not sentinel_bin.is_file():
-        return {
-            "collected_at": now,
-            "bridge_version": "1.0.0",
-            "error": f"{sentinel_bin} not found",
-            "status": None,
-            "advice": [],
-            "ledger": None,
-        }
+        return redact_payload(
+            {
+                "collected_at": now,
+                "bridge_version": "1.0.0",
+                "error": f"{sentinel_bin} not found",
+                "status": None,
+                "advice": [],
+                "ledger": None,
+            }
+        )
 
     status_data = run_json_cmd([str(sentinel_bin), "status", "--json"])
     advice_raw = run_json_cmd([str(sentinel_bin), "advice", "--json"])
     ledger_data = run_json_cmd([str(sentinel_bin), "verify-ledger", "--json"])
 
-    return {
+    snapshot = {
         "collected_at": now,
         "bridge_version": "1.1.0",
         "status": status_data if isinstance(status_data, dict) else None,
@@ -183,14 +315,19 @@ def collect_snapshot(sentinel_bin: Path = SENTINEL_BIN) -> dict[str, Any]:
         "ledger": ledger_data if isinstance(ledger_data, dict) else None,
         "knowledge_gaps": collect_knowledge_gap_bridge_metrics(),
     }
+    return redact_payload(snapshot)
 
 
 def write_atomic(path: Path, payload: dict[str, Any], mode: int = 0o644, uid: int | None = None, gid: int | None = None) -> None:
+    path = Path(path)
+    if path.is_symlink():
+        raise ValueError(f"Refusing symlinked snapshot output path: {path}")
+    sanitized = redact_payload(payload)
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=".snapshot.", dir=str(path.parent))
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            json.dump(payload, fh, indent=2)
+            json.dump(sanitized, fh, indent=2)
             fh.write("\n")
         os.chmod(tmp_name, mode)
         if uid is not None and gid is not None:

@@ -4,12 +4,18 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
+
+CUSTOM_ACTION_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+CUSTOM_ACTION_MAX_COMMAND_LEN = 1024
+CUSTOM_ACTION_MAX_FILE_BYTES = 262144
+_CONTROL_CHAR_RE = re.compile(r"[\x00-\x08\x0a-\x1f\x7f]")
 
 
 @dataclass(frozen=True)
@@ -296,6 +302,92 @@ def default_actions(sentinel_stack_dir: Path, console_repo_dir: Path, local_cach
     ]
 
 
+def _validate_optional_str(item: dict[str, Any], key: str, default: str, max_len: int) -> str | None:
+    if key not in item or item[key] is None:
+        return default
+    val = item[key]
+    if not isinstance(val, str):
+        return None
+    cleaned = val.strip()
+    if _CONTROL_CHAR_RE.search(cleaned):
+        return None
+    if not cleaned:
+        return default
+    return cleaned[:max_len]
+
+
+def _validate_optional_bool(item: dict[str, Any], key: str, default: bool) -> bool | None:
+    if key not in item or item[key] is None:
+        return default
+    val = item[key]
+    if not isinstance(val, bool):
+        return None
+    return val
+
+
+def validate_custom_action_entry(item: Any) -> ConsoleAction | None:
+    """Strictly validate a single custom action entry from actions.json."""
+    if not isinstance(item, dict):
+        return None
+
+    raw_id = item.get("id")
+    if not isinstance(raw_id, str):
+        return None
+    aid = raw_id.strip()
+    if not CUSTOM_ACTION_ID_RE.fullmatch(aid):
+        return None
+
+    raw_cmd = item.get("command")
+    if not isinstance(raw_cmd, str):
+        return None
+    cmd = raw_cmd.strip()
+    if not cmd or len(cmd) > CUSTOM_ACTION_MAX_COMMAND_LEN or _CONTROL_CHAR_RE.search(cmd) or "\r" in cmd or "\n" in cmd:
+        return None
+
+    requires_root = _validate_optional_bool(item, "requires_root", False)
+    confirm = _validate_optional_bool(item, "confirm", True)
+    keep_open = _validate_optional_bool(item, "keep_open", True)
+    if requires_root is None or confirm is None or keep_open is None:
+        return None
+
+    label = _validate_optional_str(item, "label", aid, 80)
+    category = _validate_optional_str(item, "category", "Custom", 40)
+    description = _validate_optional_str(item, "description", "Custom operator command", 280)
+    badge = _validate_optional_str(item, "badge", "CUSTOM", 16)
+    if label is None or category is None or description is None or badge is None:
+        return None
+
+    cwd_val: str | None = None
+    if "cwd" in item and item["cwd"] is not None:
+        raw_cwd = item["cwd"]
+        if not isinstance(raw_cwd, str):
+            return None
+        cwd_stripped = raw_cwd.strip()
+        if cwd_stripped:
+            if _CONTROL_CHAR_RE.search(cwd_stripped):
+                return None
+            if ".." in Path(cwd_stripped).parts:
+                return None
+            expanded = os.path.expanduser(cwd_stripped)
+            cwd_path = Path(expanded)
+            if not cwd_path.is_absolute() or not cwd_path.is_dir():
+                return None
+            cwd_val = str(cwd_path.resolve())
+
+    return ConsoleAction(
+        id=aid,
+        label=label,
+        category=category,
+        description=description,
+        command=cmd,
+        requires_root=requires_root,
+        confirm=confirm,
+        keep_open=keep_open,
+        cwd=cwd_val,
+        badge=badge,
+    )
+
+
 class ActionRegistry:
     """Loads built-in + optional user-configured actions and launches them in a real desktop terminal."""
 
@@ -316,29 +408,15 @@ class ActionRegistry:
             a.id: a
             for a in default_actions(self.sentinel_stack_dir, self.console_repo_dir, self.local_cache_path)
         }
-        if self.custom_actions_path.is_file():
+        if self.custom_actions_path.is_file() and not self.custom_actions_path.is_symlink():
             try:
-                raw = json.loads(self.custom_actions_path.read_text(encoding="utf-8"))
-                if isinstance(raw, list):
-                    for item in raw:
-                        if not isinstance(item, dict):
-                            continue
-                        aid = str(item.get("id", "")).strip()
-                        cmd = str(item.get("command", "")).strip()
-                        if not aid or not cmd:
-                            continue
-                        actions[aid] = ConsoleAction(
-                            id=aid,
-                            label=str(item.get("label", aid)),
-                            category=str(item.get("category", "Custom")),
-                            description=str(item.get("description", "Custom operator command")),
-                            command=cmd,
-                            requires_root=bool(item.get("requires_root", False)),
-                            confirm=bool(item.get("confirm", True)),
-                            keep_open=bool(item.get("keep_open", True)),
-                            cwd=str(item["cwd"]) if item.get("cwd") else None,
-                            badge=str(item.get("badge", "CUSTOM")),
-                        )
+                if self.custom_actions_path.stat().st_size <= CUSTOM_ACTION_MAX_FILE_BYTES:
+                    raw = json.loads(self.custom_actions_path.read_text(encoding="utf-8"))
+                    if isinstance(raw, list):
+                        for item in raw[:100]:
+                            validated = validate_custom_action_entry(item)
+                            if validated is not None:
+                                actions[validated.id] = validated
             except Exception:
                 pass
         return list(actions.values())

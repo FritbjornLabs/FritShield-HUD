@@ -7,6 +7,7 @@ import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 ALLOWED_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
@@ -45,6 +46,29 @@ def validate_loopback_host(host: str) -> str:
     return cleaned
 
 
+def validate_loopback_url(url: str) -> str:
+    """Validate that an HTTP(S) URL targets strictly loopback (127.0.0.1, localhost, or ::1)."""
+    raw = (url or "").strip()
+    parsed = urlparse(raw)
+    if parsed.scheme not in ("http", "https"):
+        raise ValueError(f"Refusing non-HTTP(S) loopback URL scheme: '{url}'")
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError(f"Refusing URL with embedded credentials: '{url}'")
+    hostname = (parsed.hostname or "").strip().lower()
+    if hostname not in ALLOWED_LOOPBACK_HOSTS:
+        raise ValueError(
+            f"Refusing non-loopback URL '{url}'. "
+            f"Sentinel Console only allows loopback targets: {sorted(ALLOWED_LOOPBACK_HOSTS)}"
+        )
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise ValueError(f"Invalid port in URL '{url}'") from exc
+    if port is not None and not (1 <= port <= 65535):
+        raise ValueError(f"Invalid port {port} in URL '{url}'")
+    return raw.rstrip("/")
+
+
 @dataclass
 class ConsoleConfig:
     host: str = "127.0.0.1"
@@ -73,6 +97,7 @@ class ConsoleConfig:
         if not (1024 <= int(self.port) <= 65535):
             raise ValueError(f"Port must be an unprivileged local port (1024-65535), got {self.port}")
         self.port = int(self.port)
+        self.ollama_url = validate_loopback_url(self.ollama_url)
         self.sample_interval_sec = max(0.5, min(10.0, float(self.sample_interval_sec)))
         self.history_retention_hours = max(1, min(168, int(self.history_retention_hours)))
         self.ollama_timeout_sec = max(10.0, min(240.0, float(self.ollama_timeout_sec)))
@@ -115,11 +140,12 @@ class ConsoleConfig:
     ) -> "ConsoleConfig":
         data: dict[str, Any] = {}
         cfg_path = config_file or (default_config_dir() / "config.json")
-        if cfg_path.is_file():
+        if cfg_path.is_file() and not cfg_path.is_symlink():
             try:
-                raw = json.loads(cfg_path.read_text(encoding="utf-8"))
-                if isinstance(raw, dict):
-                    data = raw
+                if cfg_path.stat().st_size <= 262144:
+                    raw = json.loads(cfg_path.read_text(encoding="utf-8"))
+                    if isinstance(raw, dict):
+                        data = raw
             except Exception:
                 data = {}
 
