@@ -27,7 +27,7 @@ from urllib.parse import parse_qs, urlparse
 
 from . import __app_name__, __version__
 from .actions import ActionRegistry
-from .bridge_client import BridgeClient
+from .bridge_client import BridgeClient, HiveSnapshotClient
 from .collectors import HostTelemetryCollector, collect_network_tunnels
 from .config import ConsoleConfig
 from .genui_engine import (
@@ -368,6 +368,7 @@ class ConsoleRuntime:
             bridge_snapshot_path=config.bridge_snapshot_path,
             local_cache_path=config.local_snapshot_cache_path,
         )
+        self.hive = HiveSnapshotClient(hive_snapshot_path=config.hive_snapshot_path)
         self.actions = ActionRegistry(
             sentinel_stack_dir=config.sentinel_stack_dir,
             console_repo_dir=config.console_repo_dir,
@@ -1228,6 +1229,7 @@ def build_openapi_spec(host: str, port: int) -> dict[str, Any]:
             },
             "/api/v1/stream": {"get": {"summary": "Server-Sent Events (SSE) real-time telemetry and event stream"}},
             "/api/v1/bridge": {"get": {"summary": "Optional read-only Sentinel Stack deep bridge snapshot"}},
+            "/api/v1/hive/status": {"get": {"summary": "Read-only Fritnet Host Hive posture, correlation alerts, and website-sentinel feed"}},
             "/api/v1/knowledge-loop": {
                 "get": {
                     "summary": "Required and optional Self-Improving AI & Knowledge-Gap escalation metrics (Knowledgebank, drills, ledgers, escalation readiness)"
@@ -1565,6 +1567,10 @@ def make_handler(runtime: ConsoleRuntime) -> type[BaseHTTPRequestHandler]:
 
             if path == "/api/v1/bridge":
                 self._send_json(HTTPStatus.OK, runtime.bridge.read())
+                return
+
+            if path == "/api/v1/hive/status":
+                self._send_json(HTTPStatus.OK, runtime.hive.read())
                 return
 
             if path == "/api/v1/knowledge-loop":

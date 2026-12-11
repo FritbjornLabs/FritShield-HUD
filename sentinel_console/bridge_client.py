@@ -111,3 +111,55 @@ class BridgeClient:
             "ledger": chosen.get("ledger"),
             "knowledge_gaps": chosen.get("knowledge_gaps"),
         }
+
+
+class HiveSnapshotClient:
+    """Zero-touch read-only reader for the Fritnet Host Hive snapshot."""
+
+    def __init__(self, hive_snapshot_path: Path) -> None:
+        self.hive_snapshot_path = Path(hive_snapshot_path)
+        self._reader = BridgeClient(self.hive_snapshot_path, self.hive_snapshot_path)
+
+    def read(self) -> dict[str, Any]:
+        """Return latest sanitized Fritnet Host Hive telemetry snapshot."""
+        now = time.time()
+        raw = self._reader._load_file(self.hive_snapshot_path)
+        if not raw:
+            return {
+                "connected": False,
+                "stale": True,
+                "age_sec": None,
+                "schema_version": None,
+                "rule_version": 0,
+                "node_count": 0,
+                "connected_nodes": [],
+                "correlation_alerts": [],
+                "recent_broadcasts": [],
+                "delegation_queue": {"queued": 0, "dispatched": 0, "completed": 0, "failed": 0},
+                "website_sentinel": None,
+                "host_drives": None,
+                "remote_targets": [],
+                "ledger_tip": None,
+            }
+
+        collected_at = _safe_float(raw.get("collected_at", 0))
+        age_sec = max(0.0, now - collected_at) if collected_at > 0 else None
+        stale = (age_sec is None) or (age_sec > 300)
+        return {
+            "connected": True,
+            "stale": stale,
+            "collected_at": collected_at,
+            "age_sec": round(age_sec, 1) if age_sec is not None else None,
+            "schema_version": raw.get("schema_version"),
+            "host": raw.get("host"),
+            "rule_version": int(raw.get("rule_version", 0)),
+            "node_count": int(raw.get("node_count", 0)),
+            "connected_nodes": list(raw.get("connected_nodes", [])),
+            "correlation_alerts": list(raw.get("correlation_alerts", [])),
+            "recent_broadcasts": list(raw.get("recent_broadcasts", [])),
+            "delegation_queue": dict(raw.get("delegation_queue", {})),
+            "website_sentinel": raw.get("website_sentinel"),
+            "host_drives": raw.get("host_drives"),
+            "remote_targets": list(raw.get("remote_targets", [])),
+            "ledger_tip": raw.get("ledger_tip"),
+        }
