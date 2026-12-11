@@ -85,6 +85,9 @@ class ConsoleConfig:
     bridge_snapshot_path: Path = field(
         default_factory=lambda: Path("/run/sentinel-console-bridge/snapshot.json")
     )
+    hive_snapshot_path: Path = field(
+        default_factory=lambda: Path("/run/sentinel-healer/hive_snapshot.json")
+    )
     token_socket_path: Path | None = field(default_factory=default_token_socket_path)
     token_rotation_interval_sec: float = 1800.0
     ollama_url: str = "http://127.0.0.1:11434"
@@ -111,6 +114,7 @@ class ConsoleConfig:
         self.state_dir = Path(self.state_dir)
         self.config_dir = Path(self.config_dir)
         self.bridge_snapshot_path = Path(self.bridge_snapshot_path)
+        self.hive_snapshot_path = Path(self.hive_snapshot_path)
         self.token_socket_path = Path(self.token_socket_path) if self.token_socket_path else None
         self.token_rotation_interval_sec = max(60.0, min(86400.0, float(self.token_rotation_interval_sec)))
         self.sentinel_stack_dir = Path(self.sentinel_stack_dir)
@@ -175,6 +179,8 @@ class ConsoleConfig:
             kwargs["history_retention_hours"] = data["history_retention_hours"]
         if "bridge_snapshot_path" in data:
             kwargs["bridge_snapshot_path"] = Path(data["bridge_snapshot_path"])
+        if "hive_snapshot_path" in data:
+            kwargs["hive_snapshot_path"] = Path(data["hive_snapshot_path"])
         if "ollama_url" in data:
             kwargs["ollama_url"] = str(data["ollama_url"])
         if "ollama_default_model" in data:
