@@ -2077,11 +2077,122 @@
     }
 
     refreshOllamaModels();
+    refreshHiveStatus();
+    setInterval(refreshHiveStatus, 10000);
+    const btnHiveRefresh = document.getElementById("btn-refresh-hive");
+    if (btnHiveRefresh) btnHiveRefresh.addEventListener("click", () => refreshHiveStatus());
+    const btnHiveDiscover = document.getElementById("btn-hive-discover");
+    if (btnHiveDiscover) btnHiveDiscover.addEventListener("click", () => runHiveDiscover());
+    const btnHivePair = document.getElementById("btn-hive-pair");
+    if (btnHivePair) btnHivePair.addEventListener("click", () => runHivePair());
+    document.querySelectorAll(".hive-action-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const aid = btn.getAttribute("data-action");
+        if (aid) triggerActionById(aid);
+      });
+    });
+
     refreshNetworkTunnels();
     setInterval(refreshNetworkTunnels, 10000);
     const btnNetRefresh = document.getElementById("btn-refresh-network-tunnels");
     if (btnNetRefresh) btnNetRefresh.addEventListener("click", () => refreshNetworkTunnels());
     connectSSE();
+  }
+
+  async function runHiveDiscover() {
+    const statusEl = document.getElementById("hive-pair-status");
+    const hostInput = document.getElementById("hive-pair-host");
+    if (statusEl) statusEl.textContent = "Probing LAN, mDNS & Tailscale for Fritnet Host Hive...";
+    try {
+      const res = await apiPost("/api/v1/hive/discover", {});
+      if (res.found && res.host) {
+        if (hostInput && !hostInput.value.trim()) hostInput.value = res.host.url;
+        if (statusEl) statusEl.textContent = `Discovered Host Hive: ${res.host.hostname} (${res.host.url})`;
+        toast(`Discovered Fritnet Host at ${res.host.url}`);
+      } else {
+        if (statusEl) statusEl.textContent = "No Fritnet Host Hive found on LAN/Tailscale (ensure Host is running and port 8790 is open).";
+      }
+    } catch (err) {
+      if (statusEl) statusEl.textContent = `Discovery failed: ${err.message}`;
+      toast(`Hive discovery failed: ${err.message}`, true);
+    }
+  }
+
+  async function runHivePair() {
+    const codeInput = document.getElementById("hive-pair-code");
+    const hostInput = document.getElementById("hive-pair-host");
+    const statusEl = document.getElementById("hive-pair-status");
+    const pairCode = (codeInput?.value || "").trim();
+    if (!pairCode) {
+      toast("Enter a Host pairing key (e.g. FRIT-XXXX-XXXX-XXXX).", true);
+      return;
+    }
+    if (statusEl) statusEl.textContent = "Redeeming pairing key and saving 0600 node token...";
+    try {
+      const res = await apiPost("/api/v1/hive/pair", {
+        pair_code: pairCode,
+        host_url: (hostInput?.value || "").trim(),
+      });
+      if (statusEl) statusEl.textContent = `${res.message} (token: ${res.token_path})`;
+      if (codeInput) codeInput.value = "";
+      toast(res.message || "Workstation paired.");
+      refreshHiveStatus();
+    } catch (err) {
+      if (statusEl) statusEl.textContent = `Pairing failed: ${err.message}`;
+      toast(`Hive pairing failed: ${err.message}`, true);
+    }
+  }
+
+  async function refreshHiveStatus() {
+    const summaryEl = document.getElementById("hive-summary");
+    const gridEl = document.getElementById("hive-nodes-grid");
+    if (!summaryEl || !gridEl) return;
+    try {
+      const data = await apiGet("/api/v1/hive/status");
+      if (!data.connected) {
+        summaryEl.textContent = "Host Hive snapshot not active on this node (use Start Host or Self-Discover + Pair to join).";
+        gridEl.textContent = "";
+        return;
+      }
+      const nodes = data.connected_nodes || [];
+      const alerts = data.correlation_alerts || [];
+      const q = data.delegation_queue || {};
+      summaryEl.textContent =
+        `Host: ${data.host || "-"} | Nodes: ${data.node_count || 0} | Rule v${data.rule_version || 0} | ` +
+        `Correlation Alerts: ${alerts.length} | Tasks (Q:${q.queued || 0} D:${q.dispatched || 0} C:${q.completed || 0})`;
+
+      gridEl.textContent = "";
+      if (!nodes.length) {
+        const empty = document.createElement("div");
+        empty.style.cssText = "font-size:0.8rem; opacity:0.75;";
+        empty.textContent = "No workstations paired yet. Click 'Start Host (+ Pair)' to generate a pairing key.";
+        gridEl.appendChild(empty);
+        return;
+      }
+      for (const n of nodes) {
+        const box = document.createElement("div");
+        box.style.cssText = "padding:0.65rem 0.75rem; border:1px solid rgba(148,163,184,0.2); border-radius:8px; background:rgba(15,23,42,0.45);";
+        const h = document.createElement("div");
+        h.style.cssText = "font-weight:600; font-size:0.85rem; margin-bottom:0.35rem;";
+        h.textContent = `${n.node_id} (Score: ${n.attestation_score ?? "--"})`;
+        box.appendChild(h);
+        const rm = n.resource_metrics || {};
+        const lines = [
+          `Mode: ${n.inference_mode || "unknown"} | Idle: ${rm.idle_for_delegation ? "yes" : "no"}`,
+          `CPU: ${rm.cpu_percent ?? "--"}% | RAM: ${rm.ram_percent ?? "--"}%`,
+          `Escalated: ${n.escalated_count || 0} | Filtered Noise: ${n.noise_filtered_count || 0}`,
+        ];
+        for (const ln of lines) {
+          const p = document.createElement("div");
+          p.style.cssText = "font-size:0.78rem; opacity:0.88; word-break:break-word;";
+          p.textContent = ln;
+          box.appendChild(p);
+        }
+        gridEl.appendChild(box);
+      }
+    } catch (err) {
+      summaryEl.textContent = `Hive status unavailable: ${err.message}`;
+    }
   }
 
   async function refreshNetworkTunnels() {

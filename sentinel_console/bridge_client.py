@@ -116,14 +116,21 @@ class BridgeClient:
 class HiveSnapshotClient:
     """Zero-touch read-only reader for the Fritnet Host Hive snapshot."""
 
-    def __init__(self, hive_snapshot_path: Path) -> None:
+    def __init__(self, hive_snapshot_path: Path, user_snapshot_path: Path | None = None) -> None:
         self.hive_snapshot_path = Path(hive_snapshot_path)
-        self._reader = BridgeClient(self.hive_snapshot_path, self.hive_snapshot_path)
+        self.user_snapshot_path = Path(user_snapshot_path) if user_snapshot_path else self.hive_snapshot_path
+        self._reader = BridgeClient(self.hive_snapshot_path, self.user_snapshot_path)
 
     def read(self) -> dict[str, Any]:
         """Return latest sanitized Fritnet Host Hive telemetry snapshot."""
         now = time.time()
-        raw = self._reader._load_file(self.hive_snapshot_path)
+        sys_data = self._reader._load_file(self.hive_snapshot_path)
+        usr_data = self._reader._load_file(self.user_snapshot_path) if self.user_snapshot_path != self.hive_snapshot_path else None
+        raw: dict[str, Any] | None = None
+        if sys_data and usr_data:
+            raw = sys_data if _safe_float(sys_data.get("collected_at", 0)) >= _safe_float(usr_data.get("collected_at", 0)) else usr_data
+        else:
+            raw = sys_data or usr_data
         if not raw:
             return {
                 "connected": False,
