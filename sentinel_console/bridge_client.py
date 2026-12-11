@@ -145,6 +145,8 @@ class HiveSnapshotClient:
                 "delegation_queue": {"queued": 0, "dispatched": 0, "completed": 0, "failed": 0},
                 "website_sentinel": None,
                 "host_drives": None,
+                "clam_scan": None,
+                "cloud_escalations": [],
                 "remote_targets": [],
                 "ledger_tip": None,
             }
@@ -167,6 +169,8 @@ class HiveSnapshotClient:
             "delegation_queue": dict(raw.get("delegation_queue", {})),
             "website_sentinel": raw.get("website_sentinel"),
             "host_drives": raw.get("host_drives"),
+            "clam_scan": raw.get("clam_scan"),
+            "cloud_escalations": list(raw.get("cloud_escalations", [])),
             "remote_targets": list(raw.get("remote_targets", [])),
             "ledger_tip": raw.get("ledger_tip"),
         }

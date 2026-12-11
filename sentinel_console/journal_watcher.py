@@ -214,6 +214,23 @@ def parse_sentinel_log_line(
             title = "Knowledge-Gap Agent Escalation"
             details["gap_escalation"] = True
             details["agent_escalation"] = True
+        elif "[fritnet-host-hive]" in low:
+            category = "hive"
+            if "[cloud_proxy]" in low:
+                severity = "warn"
+                title = "Hive Host Cloud AI Proxy"
+            elif "[clam]" in low and "infected=0" not in low:
+                severity = "critical"
+                title = "Hive ClamAV Detection"
+            elif "[task]" in low:
+                severity = "info"
+                title = "Hive Team Task Result"
+            elif "[handshake]" in low:
+                severity = "info"
+                title = "Hive Client Check-In"
+            else:
+                severity = "info"
+                title = "Fritnet Host Hive"
         elif "[knowledge gap]" in low:
             severity = "info"
             category = "knowledge_gap"
@@ -399,6 +416,7 @@ class JournalWatcher:
         self._backfill(["journalctl", "-u", "sentinel-healer.service", "-n", "120", "-o", "json", "--no-pager"], "sentinel-healer")
         self._backfill(["journalctl", "--user", "-u", "website-sentinel.service", "-n", "60", "-o", "json", "--no-pager"], "website-sentinel")
         self._backfill(["journalctl", "-u", "ollama.service", "-n", "120", "-o", "json", "--no-pager"], "ollama")
+        self._backfill(["journalctl", "-u", "fritnet-host-hive.service", "-n", "60", "-o", "json", "--no-pager"], "fritnet-hive")
 
         # Start live followers
         t1 = threading.Thread(
@@ -419,7 +437,13 @@ class JournalWatcher:
             daemon=True,
             name="journal-ollama",
         )
-        self._threads = [t1, t2, t3]
+        t4 = threading.Thread(
+            target=self._follow_loop,
+            args=(["journalctl", "-u", "fritnet-host-hive.service", "-f", "-n", "0", "-o", "json"], "fritnet-hive"),
+            daemon=True,
+            name="journal-fritnet-hive",
+        )
+        self._threads = [t1, t2, t3, t4]
         for t in self._threads:
             t.start()
 
