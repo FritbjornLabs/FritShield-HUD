@@ -299,6 +299,72 @@ def default_actions(sentinel_stack_dir: Path, console_repo_dir: Path, local_cach
             cwd=cdir,
             badge="WEBAPP",
         ),
+        # Fritnet Two-Tier AI Hive
+        ConsoleAction(
+            id="hive-host-start",
+            label="Start Host Hive (+ Pair)",
+            category="Fritnet Hive",
+            description="Start Tier-2 Fritnet Host Hive on 0.0.0.0:8790 and generate a single-use pairing code.",
+            command=(
+                f"mkdir -p ~/.config/fritshield-net/hive_tokens ~/.local/state/fritnet-hive && "
+                f"python3 {shlex.quote(sdir + '/fritnet_hive.py')} host "
+                f"--token-dir ~/.config/fritshield-net/hive_tokens "
+                f"--snapshot-path ~/.local/state/fritnet-hive/hive_snapshot.json "
+                f"--ledger-path ~/.local/state/fritnet-hive/hive_ledger.jsonl "
+                f"--pair --pair-ttl 600"
+            ),
+            requires_root=False,
+            confirm=False,
+            cwd=sdir,
+            badge="HOST",
+        ),
+        ConsoleAction(
+            id="hive-configure-net",
+            label="Configure Hive Firewall",
+            category="Fritnet Hive",
+            description="Open port 8790/tcp in UFW strictly for detected local LAN & Tailscale/WireGuard subnets.",
+            command=f"python3 {shlex.quote(sdir + '/fritnet_hive.py')} configure-network --apply",
+            requires_root=True,
+            confirm=True,
+            cwd=sdir,
+            badge="UFW",
+        ),
+        ConsoleAction(
+            id="hive-discover",
+            label="Discover Host Hive",
+            category="Fritnet Hive",
+            description="Probe local LAN, mDNS, and Tailscale peers for an active Fritnet Host Hive.",
+            command=f"python3 {shlex.quote(sdir + '/fritnet_hive.py')} discover",
+            requires_root=False,
+            confirm=False,
+            cwd=sdir,
+            badge="FIND",
+        ),
+        ConsoleAction(
+            id="hive-client-start",
+            label="Start Client Sync",
+            category="Fritnet Hive",
+            description="Auto-discover the Fritnet Host and run continuous Tier-1 Edge Sentinel sync.",
+            command=f"python3 {shlex.quote(sdir + '/fritnet_hive.py')} client",
+            requires_root=False,
+            confirm=False,
+            cwd=sdir,
+            badge="SYNC",
+        ),
+        ConsoleAction(
+            id="hive-client-pair",
+            label="Pair Workstation (CLI)",
+            category="Fritnet Hive",
+            description="Prompt for a single-use Host pairing key, save 0600 token, and start syncing.",
+            command=(
+                "read -r -p 'Enter Host pairing key (e.g. FRIT-XXXX-XXXX-XXXX): ' pcode && "
+                f"[ -n \"$pcode\" ] && python3 {shlex.quote(sdir + '/fritnet_hive.py')} client --pair \"$pcode\" || echo 'Cancelled.'"
+            ),
+            requires_root=False,
+            confirm=False,
+            cwd=sdir,
+            badge="PAIR",
+        ),
         # Local & Remote Networking / VPN / Tunnels
         ConsoleAction(
             id="net-tailscale-status",

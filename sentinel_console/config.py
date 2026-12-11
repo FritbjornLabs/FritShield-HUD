@@ -133,6 +133,10 @@ class ConsoleConfig:
         return self.state_dir / "bridge_snapshot.json"
 
     @property
+    def user_hive_snapshot_path(self) -> Path:
+        return self.state_dir.parent / "fritnet-hive" / "hive_snapshot.json"
+
+    @property
     def pause_state_path(self) -> Path:
         return self.state_dir / "pause_state.json"
 

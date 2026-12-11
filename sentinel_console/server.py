@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import argparse
 import collections
+import concurrent.futures
 import hashlib
+import ipaddress
 import json
 import math
 import mimetypes
@@ -24,6 +26,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
+import urllib.error
+import urllib.request
 
 from . import __app_name__, __version__
 from .actions import ActionRegistry
@@ -368,7 +372,10 @@ class ConsoleRuntime:
             bridge_snapshot_path=config.bridge_snapshot_path,
             local_cache_path=config.local_snapshot_cache_path,
         )
-        self.hive = HiveSnapshotClient(hive_snapshot_path=config.hive_snapshot_path)
+        self.hive = HiveSnapshotClient(
+            hive_snapshot_path=config.hive_snapshot_path,
+            user_snapshot_path=config.user_hive_snapshot_path,
+        )
         self.actions = ActionRegistry(
             sentinel_stack_dir=config.sentinel_stack_dir,
             console_repo_dir=config.console_repo_dir,
@@ -830,6 +837,151 @@ class ConsoleRuntime:
             fh.write("\n")
         os.replace(tmp, path)
 
+    def discover_hive_host(self, port: int = 8790, candidate: str = "") -> dict[str, Any]:
+        """Auto-discovers a reachable Fritnet Host Hive on LAN, mDNS, or Tailscale."""
+        port = max(1024, min(65535, int(port)))
+        probes: list[str] = []
+        if candidate.strip():
+            probes.append(candidate.strip())
+        try:
+            out = subprocess.check_output(["tailscale", "status", "--json"], text=True, timeout=2, stderr=subprocess.DEVNULL)
+            ts = json.loads(out)
+            for peer in (ts.get("Peer") or {}).values():
+                for ip in peer.get("TailscaleIPs", []):
+                    if ":" not in str(ip) and str(ip) not in probes:
+                        probes.append(str(ip))
+        except Exception:
+            pass
+
+        def _probe(host: str, timeout: float = 0.45) -> dict[str, Any] | None:
+            url = f"http://{host}:{port}/hive/v1/discover"
+            try:
+                req = urllib.request.Request(url, method="GET")
+                with urllib.request.urlopen(req, timeout=timeout) as resp:
+                    if resp.status == 200:
+                        data = json.loads(resp.read(8192).decode("utf-8"))
+                        if isinstance(data, dict) and data.get("service") == "fritnet-host-hive":
+                            return {
+                                "url": f"http://{host}:{port}",
+                                "host": host,
+                                "port": port,
+                                "hostname": data.get("hostname", host),
+                                "schema_version": data.get("schema_version"),
+                            }
+            except Exception:
+                return None
+            return None
+
+        for h in probes:
+            found = _probe(h, timeout=0.8)
+            if found:
+                return {"ok": True, "found": True, "host": found}
+
+        subnet_ips: list[str] = []
+        try:
+            out = subprocess.check_output(["ip", "-j", "addr", "show"], text=True, timeout=2, stderr=subprocess.DEVNULL)
+            for iface in json.loads(out):
+                if iface.get("ifname") == "lo":
+                    continue
+                for addr in iface.get("addr_info", []):
+                    if addr.get("family") != "inet":
+                        continue
+                    net = ipaddress.ip_network(f"{addr.get('local')}/{addr.get('prefixlen')}", strict=False)
+                    if net.is_private and net.prefixlen >= 24:
+                        for ip in net.hosts():
+                            s = str(ip)
+                            if s not in probes:
+                                subnet_ips.append(s)
+        except Exception:
+            pass
+
+        if subnet_ips:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=32) as pool:
+                futs = [pool.submit(_probe, ip, 0.35) for ip in subnet_ips[:254]]
+                for fut in concurrent.futures.as_completed(futs):
+                    res = fut.result()
+                    if res:
+                        return {"ok": True, "found": True, "host": res}
+
+        return {"ok": True, "found": False, "host": None}
+
+    def pair_hive_workstation(
+        self,
+        pair_code: str,
+        host_url: str = "",
+        node_id: str = "",
+        port: int = 8790,
+    ) -> dict[str, Any]:
+        """Redeems a single-use pairing code with the Host Hive and saves the 0600 token locally."""
+        code = str(pair_code or "").strip().upper()
+        if not code:
+            raise ValueError("Pairing key is required.")
+        nid = "".join(ch for ch in (node_id or socket.gethostname()).strip() if ch.isalnum() or ch in ("-", "_", "."))
+        nid = nid.strip(".")[:64]
+        if not nid:
+            raise ValueError("Invalid node_id.")
+
+        target_url = host_url.strip()
+        if target_url and not target_url.startswith(("http://", "https://")):
+            target_url = f"http://{target_url}:{int(port)}"
+        if not target_url:
+            disc = self.discover_hive_host(port=port)
+            if not disc.get("found") or not disc.get("host"):
+                raise ValueError("Could not auto-discover Fritnet Host on LAN/Tailscale.")
+            target_url = str(disc["host"]["url"])
+
+        parsed = urlparse(target_url)
+        if parsed.scheme not in ("http", "https") or not parsed.hostname:
+            raise ValueError("Invalid Host URL.")
+
+        token_path = Path.home() / ".config" / "fritshield-net" / "node.token"
+        if token_path.is_symlink():
+            raise ValueError(f"Refusing symlink token path: {token_path}")
+
+        req = urllib.request.Request(
+            f"{target_url.rstrip('/')}/hive/v1/pair",
+            data=json.dumps({"pair_code": code, "node_id": nid}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=8) as resp:
+                data = json.loads(resp.read(16384).decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            err_body = exc.read(4096).decode("utf-8", errors="replace")
+            try:
+                err_json = json.loads(err_body)
+                msg = err_json.get("error", err_body)
+            except Exception:
+                msg = err_body or str(exc)
+            raise ValueError(f"Host rejected pairing ({exc.code}): {msg}") from exc
+
+        token = data.get("token")
+        if not data.get("ok") or not isinstance(token, str) or len(token) < 32:
+            raise ValueError(str(data.get("error", "Invalid pairing response from Host.")))
+
+        token_path.parent.mkdir(parents=True, exist_ok=True)
+        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(str(token_path), flags, 0o600)
+        try:
+            try:
+                os.fchmod(fd, 0o600)
+            except OSError:
+                pass
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(token.strip() + "\n")
+                fh.flush()
+        except Exception:
+            raise
+
+        return {
+            "ok": True,
+            "node_id": nid,
+            "host_url": target_url.rstrip("/"),
+            "token_path": str(token_path),
+            "message": f"Paired '{nid}' with {target_url.rstrip('/')}",
+        }
+
     def get_monitoring_state(self, services: list[dict[str, Any]] | None = None) -> dict[str, Any]:
         helper_path = str(self.config.console_repo_dir / "bridge" / "sentinel_pause_ctl.py")
         if services is None:
@@ -1230,6 +1382,8 @@ def build_openapi_spec(host: str, port: int) -> dict[str, Any]:
             "/api/v1/stream": {"get": {"summary": "Server-Sent Events (SSE) real-time telemetry and event stream"}},
             "/api/v1/bridge": {"get": {"summary": "Optional read-only Sentinel Stack deep bridge snapshot"}},
             "/api/v1/hive/status": {"get": {"summary": "Read-only Fritnet Host Hive posture, correlation alerts, and website-sentinel feed"}},
+            "/api/v1/hive/discover": {"post": {"summary": "Auto-discover a reachable Fritnet Host Hive on LAN/Tailscale (requires X-Console-Token)"}},
+            "/api/v1/hive/pair": {"post": {"summary": "Redeem a single-use Host pairing key and save 0600 node token locally (requires X-Console-Token)"}},
             "/api/v1/knowledge-loop": {
                 "get": {
                     "summary": "Required and optional Self-Improving AI & Knowledge-Gap escalation metrics (Knowledgebank, drills, ledgers, escalation readiness)"
@@ -1577,6 +1731,31 @@ def make_handler(runtime: ConsoleRuntime) -> type[BaseHTTPRequestHandler]:
                 self._send_json(HTTPStatus.OK, runtime.get_knowledge_loop_state())
                 return
 
+            if path == "/api/v1/hive/discover":
+                if not self._check_actions_rate_limit():
+                    return
+                port = int(body_data.get("port", 8790))
+                candidate = str(body_data.get("candidate") or "")
+                self._send_json(HTTPStatus.OK, runtime.discover_hive_host(port=port, candidate=candidate))
+                return
+
+            if path == "/api/v1/hive/pair":
+                if not self._check_actions_rate_limit():
+                    return
+                try:
+                    res = runtime.pair_hive_workstation(
+                        pair_code=str(body_data.get("pair_code") or ""),
+                        host_url=str(body_data.get("host_url") or ""),
+                        node_id=str(body_data.get("node_id") or ""),
+                        port=int(body_data.get("port", 8790)),
+                    )
+                    self._send_json(HTTPStatus.OK, res)
+                except ValueError as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
+                except Exception as exc:
+                    self._send_json(HTTPStatus.BAD_GATEWAY, {"ok": False, "error": str(exc)})
+                return
+
             if path == "/api/v1/ai-advisor/cooldown":
                 self._send_json(HTTPStatus.OK, runtime.get_ai_cooldown_state())
                 return
@@ -1784,6 +1963,31 @@ def make_handler(runtime: ConsoleRuntime) -> type[BaseHTTPRequestHandler]:
                     self._send_json(HTTPStatus.NOT_FOUND, {"error": "Workspace not found"})
                     return
                 self._send_json(HTTPStatus.OK, {"ok": True, "deleted": wid})
+                return
+
+            if path == "/api/v1/hive/discover":
+                if not self._check_actions_rate_limit():
+                    return
+                port = int(body_data.get("port", 8790))
+                candidate = str(body_data.get("candidate") or "")
+                self._send_json(HTTPStatus.OK, runtime.discover_hive_host(port=port, candidate=candidate))
+                return
+
+            if path == "/api/v1/hive/pair":
+                if not self._check_actions_rate_limit():
+                    return
+                try:
+                    res = runtime.pair_hive_workstation(
+                        pair_code=str(body_data.get("pair_code") or ""),
+                        host_url=str(body_data.get("host_url") or ""),
+                        node_id=str(body_data.get("node_id") or ""),
+                        port=int(body_data.get("port", 8790)),
+                    )
+                    self._send_json(HTTPStatus.OK, res)
+                except ValueError as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
+                except Exception as exc:
+                    self._send_json(HTTPStatus.BAD_GATEWAY, {"ok": False, "error": str(exc)})
                 return
 
             if path == "/api/v1/ai-advisor/cooldown":

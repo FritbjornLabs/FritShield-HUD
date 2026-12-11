@@ -128,6 +128,31 @@
     <!-- Dynamic 12-Column Live-Bound Generative UI Canvas -->
     <section id="genui-grid" class="genui-grid" aria-label="Generated live telemetry workspace"></section>
 
+    <!-- Fritnet Two-Tier AI Hive & Workstation Enrollment Panel -->
+    <section id="hive-panel" class="panel" aria-label="Fritnet Two-Tier AI Hive">
+      <div style="display:flex; align-items:center; justify-content:space-between; gap:0.75rem; flex-wrap:wrap; margin-bottom:0.75rem;">
+        <div>
+          <h2 style="margin:0; font-size:1rem;">Fritnet AI Hive &amp; Workstation Pairing</h2>
+          <div id="hive-summary" style="font-size:0.82rem; opacity:0.85;">Loading Fritnet Host Hive posture &amp; connected nodes&hellip;</div>
+        </div>
+        <div style="display:flex; gap:0.5rem; flex-wrap:wrap;">
+          <button id="btn-hive-discover" class="btn btn-sm" type="button">Self-Discover Host</button>
+          <button id="btn-refresh-hive" class="btn btn-sm" type="button">Refresh Hive</button>
+        </div>
+      </div>
+
+      <div style="display:flex; gap:0.5rem; flex-wrap:wrap; align-items:center; margin-bottom:0.75rem; padding:0.65rem 0.75rem; border:1px solid rgba(148,163,184,0.2); border-radius:8px; background:rgba(15,23,42,0.45);">
+        <input id="hive-pair-code" type="text" placeholder="Pairing Key (e.g. FRIT-XXXX-XXXX-XXXX)" aria-label="Pairing Key" style="flex:1 1 220px; min-width:180px; padding:0.4rem 0.6rem; border-radius:6px; border:1px solid rgba(148,163,184,0.3); background:rgba(15,23,42,0.8); color:inherit; font-family:monospace;">
+        <input id="hive-pair-host" type="text" placeholder="Host IP/URL (auto-discover if blank)" aria-label="Host IP or URL" style="flex:1 1 200px; min-width:160px; padding:0.4rem 0.6rem; border-radius:6px; border:1px solid rgba(148,163,184,0.3); background:rgba(15,23,42,0.8); color:inherit;">
+        <button id="btn-hive-pair" class="btn btn-sm btn-primary" type="button">Pair &amp; Connect</button>
+        <button class="btn btn-sm hive-action-btn" data-action="hive-host-start" type="button">Start Host (+ Pair)</button>
+        <button class="btn btn-sm hive-action-btn" data-action="hive-configure-net" type="button">Open Hive Firewall</button>
+        <button class="btn btn-sm hive-action-btn" data-action="hive-client-start" type="button">Start Client Sync</button>
+      </div>
+      <div id="hive-pair-status" style="font-size:0.8rem; opacity:0.9; margin-bottom:0.65rem;"></div>
+      <div id="hive-nodes-grid" style="display:grid; grid-template-columns:repeat(auto-fit, minmax(240px, 1fr)); gap:0.75rem;"></div>
+    </section>
+
     <!-- Local & Remote Networking, VPN & Tunneling Status Panel -->
     <section id="network-tunnels-panel" class="panel" aria-label="Local and Remote Networking, VPN and Tunneling">
       <div style="display:flex; align-items:center; justify-content:space-between; gap:0.75rem; flex-wrap:wrap; margin-bottom:0.75rem;">
