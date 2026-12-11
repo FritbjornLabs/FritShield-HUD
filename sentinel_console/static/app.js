@@ -2157,9 +2157,12 @@
       const nodes = data.connected_nodes || [];
       const alerts = data.correlation_alerts || [];
       const q = data.delegation_queue || {};
+      const clam = data.clam_scan || {};
+      const cloudEsc = data.cloud_escalations || [];
       summaryEl.textContent =
         `Host: ${data.host || "-"} | Nodes: ${data.node_count || 0} | Rule v${data.rule_version || 0} | ` +
-        `Correlation Alerts: ${alerts.length} | Tasks (Q:${q.queued || 0} D:${q.dispatched || 0} C:${q.completed || 0})`;
+        `ClamAV: ${clam.status || "idle"} | Cloud Proxy: ${cloudEsc.length} | ` +
+        `Alerts: ${alerts.length} | Tasks (Q:${q.queued || 0} D:${q.dispatched || 0} C:${q.completed || 0})`;
 
       gridEl.textContent = "";
       if (!nodes.length) {
@@ -2177,9 +2180,15 @@
         h.textContent = `${n.node_id} (Score: ${n.attestation_score ?? "--"})`;
         box.appendChild(h);
         const rm = n.resource_metrics || {};
+        const dns = n.dns_integrity || {};
+        const svcs = n.service_health || {};
+        const svcSummary = Object.entries(svcs)
+          .map(([k, v]) => `${k.replace(".service", "")}:${v}`)
+          .join(" ");
         const lines = [
           `Mode: ${n.inference_mode || "unknown"} | Idle: ${rm.idle_for_delegation ? "yes" : "no"}`,
-          `CPU: ${rm.cpu_percent ?? "--"}% | RAM: ${rm.ram_percent ?? "--"}%`,
+          `CPU: ${rm.cpu_percent ?? "--"}% | RAM: ${rm.ram_percent ?? "--"}% | DNS: ${(dns.nameservers || []).join(",") || "none"}`,
+          `Services: ${svcSummary || "n/a"}`,
           `Escalated: ${n.escalated_count || 0} | Filtered Noise: ${n.noise_filtered_count || 0}`,
         ];
         for (const ln of lines) {
