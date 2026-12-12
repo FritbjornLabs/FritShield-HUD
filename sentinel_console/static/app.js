@@ -2204,12 +2204,15 @@
         const rm = n.resource_metrics || {};
         const dns = n.dns_integrity || {};
         const svcs = n.service_health || {};
+        const sec = n.security_telemetry || {};
         const svcSummary = Object.entries(svcs)
           .map(([k, v]) => `${k.replace(".service", "")}:${v}`)
           .join(" ");
         const lines = [
-          `Ver: ${n.software_version || "unknown"} | Tier: ${n.hardware_tier ?? "--"} (${n.active_model || "none"}) | Mode: ${n.inference_mode || "unknown"} | Idle: ${rm.idle_for_delegation ? "yes" : "no"}`,
-          `CPU: ${rm.cpu_percent ?? "--"}% | RAM: ${rm.ram_percent ?? "--"}% | Outbox: ${n.outbox_queued || 0} | DNS: ${(dns.nameservers || []).join(",") || "none"}`,
+          `Ver: ${n.software_version || "unknown"} | Posture: ${sec.posture_state || "NORMAL"} | Tier: ${n.hardware_tier ?? "--"} (${n.active_model || "none"}) | Mode: ${n.inference_mode || "unknown"}`,
+          `CPU: ${rm.cpu_percent ?? "--"}% | RAM: ${rm.ram_percent ?? "--"}% | Idle: ${rm.idle_for_delegation ? "yes" : "no"} | Outbox: ${n.outbox_queued || 0} | DNS: ${(dns.nameservers || []).join(",") || "none"}`,
+          `Exposed Ports: ${sec.exposed_ports_count ?? 0} | Auth Fail (5m): ${sec.auth_failures_5m ?? 0} | Quarantine: ${sec.quarantine_count ?? 0} | USB: ${sec.usb_count ?? 0}`,
+          `Integrity: ${sec.integrity_fingerprint || "n/a"} | Key: ${sec.host_pubkey_fingerprint || "unpinned"} | Clam: ${sec.last_clam_status || "idle"}`,
           `Services: ${svcSummary || "n/a"}`,
           `Escalated: ${n.escalated_count || 0} | Filtered Noise: ${n.noise_filtered_count || 0}`,
         ];
