@@ -2149,8 +2149,16 @@
     if (!summaryEl || !gridEl) return;
     try {
       const data = await apiGet("/api/v1/hive/status");
+      let updText = "";
+      try {
+        const upd = await apiGet("/api/v1/updater/status");
+        if (upd.connected) {
+          const repoSummary = (upd.repos || []).map((r) => `${r.name}:${r.commit || "-"}(${r.status})`).join(", ");
+          updText = ` | Updater: ${upd.auto_update ? "auto" : "manual"} [${repoSummary || "idle"}]`;
+        }
+      } catch (_e) {}
       if (!data.connected) {
-        summaryEl.textContent = "Host Hive snapshot not active on this node (use Start Host or Self-Discover + Pair to join).";
+        summaryEl.textContent = `Host Hive snapshot not active on this node (use Start Host or Self-Discover + Pair to join).${updText}`;
         gridEl.textContent = "";
         return;
       }
@@ -2162,7 +2170,7 @@
       summaryEl.textContent =
         `Host: ${data.host || "-"} | Nodes: ${data.node_count || 0} | Rule v${data.rule_version || 0} | ` +
         `ClamAV: ${clam.status || "idle"} | Cloud Proxy: ${cloudEsc.length} | ` +
-        `Alerts: ${alerts.length} | Tasks (Q:${q.queued || 0} D:${q.dispatched || 0} C:${q.completed || 0})`;
+        `Alerts: ${alerts.length} | Tasks (Q:${q.queued || 0} D:${q.dispatched || 0} C:${q.completed || 0})${updText}`;
 
       gridEl.textContent = "";
       if (!nodes.length) {
@@ -2186,8 +2194,8 @@
           .map(([k, v]) => `${k.replace(".service", "")}:${v}`)
           .join(" ");
         const lines = [
-          `Mode: ${n.inference_mode || "unknown"} | Idle: ${rm.idle_for_delegation ? "yes" : "no"}`,
-          `CPU: ${rm.cpu_percent ?? "--"}% | RAM: ${rm.ram_percent ?? "--"}% | DNS: ${(dns.nameservers || []).join(",") || "none"}`,
+          `Tier: ${n.hardware_tier ?? "--"} (${n.active_model || "none"}) | Mode: ${n.inference_mode || "unknown"} | Idle: ${rm.idle_for_delegation ? "yes" : "no"}`,
+          `CPU: ${rm.cpu_percent ?? "--"}% | RAM: ${rm.ram_percent ?? "--"}% | Outbox: ${n.outbox_queued || 0} | DNS: ${(dns.nameservers || []).join(",") || "none"}`,
           `Services: ${svcSummary || "n/a"}`,
           `Escalated: ${n.escalated_count || 0} | Filtered Noise: ${n.noise_filtered_count || 0}`,
         ];

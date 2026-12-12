@@ -31,7 +31,7 @@ import urllib.request
 
 from . import __app_name__, __version__
 from .actions import ActionRegistry
-from .bridge_client import BridgeClient, HiveSnapshotClient
+from .bridge_client import BridgeClient, HiveSnapshotClient, UpdaterSnapshotClient
 from .collectors import HostTelemetryCollector, collect_network_tunnels
 from .config import ConsoleConfig
 from .genui_engine import (
@@ -375,6 +375,10 @@ class ConsoleRuntime:
         self.hive = HiveSnapshotClient(
             hive_snapshot_path=config.hive_snapshot_path,
             user_snapshot_path=config.user_hive_snapshot_path,
+        )
+        self.updater = UpdaterSnapshotClient(
+            status_path=config.updater_status_path,
+            user_status_path=config.user_updater_status_path,
         )
         self.actions = ActionRegistry(
             sentinel_stack_dir=config.sentinel_stack_dir,
@@ -1382,6 +1386,7 @@ def build_openapi_spec(host: str, port: int) -> dict[str, Any]:
             "/api/v1/stream": {"get": {"summary": "Server-Sent Events (SSE) real-time telemetry and event stream"}},
             "/api/v1/bridge": {"get": {"summary": "Optional read-only Sentinel Stack deep bridge snapshot"}},
             "/api/v1/hive/status": {"get": {"summary": "Read-only Fritnet Host Hive posture, correlation alerts, and website-sentinel feed"}},
+            "/api/v1/updater/status": {"get": {"summary": "Read-only FritShield Suite Auto-Update Daemon status & commit SHAs"}},
             "/api/v1/hive/discover": {"post": {"summary": "Auto-discover a reachable Fritnet Host Hive on LAN/Tailscale (requires X-Console-Token)"}},
             "/api/v1/hive/pair": {"post": {"summary": "Redeem a single-use Host pairing key and save 0600 node token locally (requires X-Console-Token)"}},
             "/api/v1/knowledge-loop": {
@@ -1725,6 +1730,10 @@ def make_handler(runtime: ConsoleRuntime) -> type[BaseHTTPRequestHandler]:
 
             if path == "/api/v1/hive/status":
                 self._send_json(HTTPStatus.OK, runtime.hive.read())
+                return
+
+            if path == "/api/v1/updater/status":
+                self._send_json(HTTPStatus.OK, runtime.updater.read())
                 return
 
             if path == "/api/v1/knowledge-loop":
