@@ -85,6 +85,28 @@ def default_actions(sentinel_stack_dir: Path, console_repo_dir: Path, local_cach
             badge="SYNC",
         ),
         ConsoleAction(
+            id="suite-git-pull-all",
+            label="Git Pull All Suite Repos",
+            category="Governance",
+            description="Run clean-tree git pull --ff-only across sentinel-stack, sentinel-console, and fritshield-net (plus suite updater check).",
+            command=(
+                f"for r in {shlex.quote(sdir)} {shlex.quote(cdir)} \"$HOME/fritshield-net\"; do "
+                "[ -d \"$r/.git\" ] || continue; "
+                "echo \"==> Updating $r\"; "
+                "if [ -z \"$(git -C \"$r\" status --porcelain)\" ]; then "
+                "git -C \"$r\" pull --ff-only origin main || true; "
+                "else echo \"  [SKIP] dirty working tree in $r\"; fi; "
+                "done; "
+                "if [ -f /opt/sentinel-healer/updater/suite_updater.py ]; then "
+                "pkexec /usr/bin/python3 /opt/sentinel-healer/updater/suite_updater.py --check-now || true; "
+                "fi"
+            ),
+            requires_root=False,
+            confirm=True,
+            cwd=sdir,
+            badge="UPDATE",
+        ),
+        ConsoleAction(
             id="live-journal",
             label="Tail Healer Journal",
             category="Diagnostics",

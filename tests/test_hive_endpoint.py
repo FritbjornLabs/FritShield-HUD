@@ -89,7 +89,7 @@ class TestHiveTelemetryBridge(unittest.TestCase):
             self.assertEqual(act_resp.status, 200)
             actions = json.loads(act_resp.read().decode("utf-8"))["actions"]
             action_ids = {a["id"] for a in actions}
-            for expected_id in ("hive-host-start", "hive-configure-net", "hive-discover", "hive-client-start", "hive-client-pair"):
+            for expected_id in ("hive-host-start", "hive-configure-net", "hive-discover", "hive-client-start", "hive-client-pair", "suite-git-pull-all"):
                 self.assertIn(expected_id, action_ids)
             conn.close()
 
