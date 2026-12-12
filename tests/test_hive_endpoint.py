@@ -11,7 +11,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
-from sentinel_console.bridge_client import HiveSnapshotClient
+from sentinel_console.bridge_client import HiveSnapshotClient, UpdaterSnapshotClient
 from sentinel_console.config import ConsoleConfig
 from sentinel_console.server import create_server
 
@@ -21,6 +21,7 @@ class TestHiveTelemetryBridge(unittest.TestCase):
         self.tmpdir = tempfile.TemporaryDirectory()
         self.root = Path(self.tmpdir.name)
         self.hive_snapshot = self.root / "hive_snapshot.json"
+        self.updater_status = self.root / "updater_status.json"
         self.cfg = ConsoleConfig(
             host="127.0.0.1",
             port=18799,
@@ -28,6 +29,7 @@ class TestHiveTelemetryBridge(unittest.TestCase):
             config_dir=self.root / "config",
             bridge_snapshot_path=self.root / "bridge.json",
             hive_snapshot_path=self.hive_snapshot,
+            updater_status_path=self.updater_status,
             token_socket_path=None,
         )
 
@@ -89,6 +91,26 @@ class TestHiveTelemetryBridge(unittest.TestCase):
             action_ids = {a["id"] for a in actions}
             for expected_id in ("hive-host-start", "hive-configure-net", "hive-discover", "hive-client-start", "hive-client-pair"):
                 self.assertIn(expected_id, action_ids)
+            conn.close()
+
+            # Check GET /api/v1/updater/status
+            self.updater_status.write_text(
+                json.dumps({
+                    "last_check_epoch": 1_900_000_000.0,
+                    "last_check_utc": "2026-12-11T00:00:00Z",
+                    "auto_update": True,
+                    "poll_interval_sec": 900,
+                    "repos": [{"name": "sentinel-stack", "status": "up_to_date", "commit": "abc1234"}],
+                }),
+                encoding="utf-8",
+            )
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            conn.request("GET", "/api/v1/updater/status", headers={"Host": f"127.0.0.1:{port}"})
+            u_resp = conn.getresponse()
+            self.assertEqual(u_resp.status, 200)
+            u_data = json.loads(u_resp.read().decode("utf-8"))
+            self.assertTrue(u_data["connected"])
+            self.assertEqual(u_data["repos"][0]["commit"], "abc1234")
             conn.close()
         finally:
             server.shutdown()

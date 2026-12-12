@@ -174,3 +174,37 @@ class HiveSnapshotClient:
             "remote_targets": list(raw.get("remote_targets", [])),
             "ledger_tip": raw.get("ledger_tip"),
         }
+
+
+class UpdaterSnapshotClient:
+    """Zero-touch read-only reader for the FritShield Suite Auto-Update Daemon status."""
+
+    def __init__(self, status_path: Path, user_status_path: Path | None = None) -> None:
+        self.status_path = Path(status_path)
+        self.user_status_path = Path(user_status_path) if user_status_path else self.status_path
+        self._reader = BridgeClient(self.status_path, self.user_status_path)
+
+    def read(self) -> dict[str, Any]:
+        sys_data = self._reader._load_file(self.status_path)
+        usr_data = self._reader._load_file(self.user_status_path) if self.user_status_path != self.status_path else None
+        raw: dict[str, Any] | None = None
+        if sys_data and usr_data:
+            raw = sys_data if _safe_float(sys_data.get("last_check_epoch", 0)) >= _safe_float(usr_data.get("last_check_epoch", 0)) else usr_data
+        else:
+            raw = sys_data or usr_data
+        if not raw:
+            return {
+                "connected": False,
+                "auto_update": None,
+                "last_check_utc": None,
+                "poll_interval_sec": None,
+                "repos": [],
+            }
+        return {
+            "connected": True,
+            "auto_update": bool(raw.get("auto_update", True)),
+            "last_check_epoch": _safe_float(raw.get("last_check_epoch", 0)),
+            "last_check_utc": raw.get("last_check_utc"),
+            "poll_interval_sec": int(raw.get("poll_interval_sec", 900)),
+            "repos": list(raw.get("repos", [])),
+        }

@@ -88,6 +88,9 @@ class ConsoleConfig:
     hive_snapshot_path: Path = field(
         default_factory=lambda: Path("/run/sentinel-healer/hive_snapshot.json")
     )
+    updater_status_path: Path = field(
+        default_factory=lambda: Path("/run/sentinel-healer/updater_status.json")
+    )
     token_socket_path: Path | None = field(default_factory=default_token_socket_path)
     token_rotation_interval_sec: float = 1800.0
     ollama_url: str = "http://127.0.0.1:11434"
@@ -115,6 +118,7 @@ class ConsoleConfig:
         self.config_dir = Path(self.config_dir)
         self.bridge_snapshot_path = Path(self.bridge_snapshot_path)
         self.hive_snapshot_path = Path(self.hive_snapshot_path)
+        self.updater_status_path = Path(self.updater_status_path)
         self.token_socket_path = Path(self.token_socket_path) if self.token_socket_path else None
         self.token_rotation_interval_sec = max(60.0, min(86400.0, float(self.token_rotation_interval_sec)))
         self.sentinel_stack_dir = Path(self.sentinel_stack_dir)
@@ -135,6 +139,10 @@ class ConsoleConfig:
     @property
     def user_hive_snapshot_path(self) -> Path:
         return self.state_dir.parent / "fritnet-hive" / "hive_snapshot.json"
+
+    @property
+    def user_updater_status_path(self) -> Path:
+        return self.state_dir.parent / "fritnet-updater" / "status.json"
 
     @property
     def pause_state_path(self) -> Path:
