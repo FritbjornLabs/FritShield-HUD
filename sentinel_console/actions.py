@@ -233,8 +233,8 @@ def default_actions(sentinel_stack_dir: Path, console_repo_dir: Path, local_cach
             category="Operations",
             description="Pause installed Sentinel / AI services in an interactive terminal (TTY fallback when desktop pkexec fails).",
             command=(
-                f"sudo /usr/bin/python3 {shlex.quote(cdir + '/bridge/sentinel_pause_ctl.py')} --mode pause "
-                f"--units sentinel-healer.service fritnet-host-hive.service fritnet-client-ai.service fritshield-updater.service ollama.service clamav-daemon.service"
+                f"sudo /usr/bin/python3 {shlex.quote(cdir + '/bridge/sentinel_pause_ctl.py')} --action pause "
+                f"--units sentinel-healer.service,fritnet-host-hive.service,fritnet-client-ai.service,fritshield-updater.service,ollama.service,clamav-daemon.service"
             ),
             requires_root=True,
             confirm=True,
@@ -246,8 +246,8 @@ def default_actions(sentinel_stack_dir: Path, console_repo_dir: Path, local_cach
             category="Operations",
             description="Resume installed Sentinel / AI services in an interactive terminal (TTY fallback).",
             command=(
-                f"sudo /usr/bin/python3 {shlex.quote(cdir + '/bridge/sentinel_pause_ctl.py')} --mode resume "
-                f"--units sentinel-healer.service fritnet-host-hive.service fritnet-client-ai.service fritshield-updater.service ollama.service clamav-daemon.service"
+                f"sudo /usr/bin/python3 {shlex.quote(cdir + '/bridge/sentinel_pause_ctl.py')} --action resume "
+                f"--units sentinel-healer.service,fritnet-host-hive.service,fritnet-client-ai.service,fritshield-updater.service,ollama.service,clamav-daemon.service"
             ),
             requires_root=True,
             confirm=False,
