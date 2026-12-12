@@ -1202,17 +1202,26 @@ class ConsoleRuntime:
 
         user_result: dict[str, Any] = {"ok": True, "skipped": True}
         if user_argv:
-            uproc = subprocess.run(
-                user_argv,
+            chk = subprocess.run(
+                ["/usr/bin/systemctl", "--user", "show", "website-sentinel.timer", "--property=LoadState", "--value"],
                 capture_output=True,
                 text=True,
-                timeout=30,
+                timeout=10,
                 check=False,
             )
-            if uproc.returncode != 0:
-                udetail = (uproc.stderr or uproc.stdout or f"exit {uproc.returncode}").strip()
-                user_result = {"ok": False, "error": udetail}
-                return {"ok": False, "error": f"website-sentinel.timer: {udetail}", "system": system_parsed, "user": user_result}
+            if (chk.stdout or "").strip() not in ("", "not-found"):
+                uproc = subprocess.run(
+                    user_argv,
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                    check=False,
+                )
+                if uproc.returncode != 0:
+                    udetail = (uproc.stderr or uproc.stdout or f"exit {uproc.returncode}").strip()
+                    user_result = {"ok": False, "error": udetail}
+                    return {"ok": False, "error": f"website-sentinel.timer: {udetail}", "system": system_parsed, "user": user_result}
+                user_result = {"ok": True, "skipped": False}
             user_result = {"ok": True, "units": user_units}
 
         now = time.time()
