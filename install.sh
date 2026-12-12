@@ -62,7 +62,8 @@ chmod +x "${DESKTOP_DIR}/sentinel-console.desktop"
 
 # 6. Enable and start user systemd service
 systemctl --user daemon-reload
-systemctl --user enable --now sentinel-console.service
+systemctl --user enable sentinel-console.service
+systemctl --user restart sentinel-console.service
 
 echo ""
 echo "[OK] Sentinel Console installed and started for user '$(whoami)'."
