@@ -416,7 +416,7 @@ class TestLocalAPIServer(unittest.TestCase):
 
                 # 4. POST without token is rejected with 401
                 req_no_tok = urllib.request.Request(
-                    f"{base}/api/v1/actions/sync-status/launch",
+                    f"{base}/api/v1/actions/live-journal/launch",
                     data=b'{"dry_run": true}',
                     headers={"Content-Type": "application/json"},
                     method="POST",
@@ -427,7 +427,7 @@ class TestLocalAPIServer(unittest.TestCase):
 
                 # 5. POST with valid token succeeds in dry_run mode
                 req_ok = urllib.request.Request(
-                    f"{base}/api/v1/actions/sync-status/launch",
+                    f"{base}/api/v1/actions/live-journal/launch",
                     data=b'{"dry_run": true}',
                     headers={
                         "Content-Type": "application/json",
@@ -439,11 +439,11 @@ class TestLocalAPIServer(unittest.TestCase):
                 with urllib.request.urlopen(req_ok, timeout=3) as resp:
                     res = json.loads(resp.read().decode("utf-8"))
                 self.assertTrue(res["dry_run"])
-                self.assertEqual(res["action_id"], "sync-status")
+                self.assertEqual(res["action_id"], "live-journal")
 
                 # 6. Cross-origin POST is rejected with 403
                 req_evil = urllib.request.Request(
-                    f"{base}/api/v1/actions/sync-status/launch",
+                    f"{base}/api/v1/actions/live-journal/launch",
                     data=b'{"dry_run": true}',
                     headers={
                         "Content-Type": "application/json",

@@ -74,17 +74,6 @@ def default_actions(sentinel_stack_dir: Path, console_repo_dir: Path, local_cach
             badge="LEDGER",
         ),
         ConsoleAction(
-            id="sync-status",
-            label="3-Layer Sync Check",
-            category="Diagnostics",
-            description="Verify Repo == Live System == fritbjornlabs.com mirror without root password.",
-            command=f"{shlex.quote(sdir + '/scripts/sync-status.sh')}",
-            requires_root=False,
-            confirm=False,
-            cwd=sdir,
-            badge="SYNC",
-        ),
-        ConsoleAction(
             id="suite-git-pull-all",
             label="Git Pull All Suite Repos",
             category="Governance",
@@ -120,7 +109,7 @@ def default_actions(sentinel_stack_dir: Path, console_repo_dir: Path, local_cach
             id="website-scan",
             label="Website Sentinel Scan",
             category="Diagnostics",
-            description="Run an immediate SFTP integrity verification against fritbjornlabs.com.",
+            description="Run an immediate SFTP integrity verification against your configured website.",
             command=(
                 f"set -a && [ -f .env ] && . ./.env; set +a; "
                 f"{shlex.quote(sdir + '/website-sentinel-agent/venv/bin/python')} "
