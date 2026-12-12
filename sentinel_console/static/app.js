@@ -2208,7 +2208,7 @@
           .map(([k, v]) => `${k.replace(".service", "")}:${v}`)
           .join(" ");
         const lines = [
-          `Tier: ${n.hardware_tier ?? "--"} (${n.active_model || "none"}) | Mode: ${n.inference_mode || "unknown"} | Idle: ${rm.idle_for_delegation ? "yes" : "no"}`,
+          `Ver: ${n.software_version || "unknown"} | Tier: ${n.hardware_tier ?? "--"} (${n.active_model || "none"}) | Mode: ${n.inference_mode || "unknown"} | Idle: ${rm.idle_for_delegation ? "yes" : "no"}`,
           `CPU: ${rm.cpu_percent ?? "--"}% | RAM: ${rm.ram_percent ?? "--"}% | Outbox: ${n.outbox_queued || 0} | DNS: ${(dns.nameservers || []).join(",") || "none"}`,
           `Services: ${svcSummary || "n/a"}`,
           `Escalated: ${n.escalated_count || 0} | Filtered Noise: ${n.noise_filtered_count || 0}`,
