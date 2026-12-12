@@ -21,6 +21,9 @@ from typing import Any
 
 ALLOWED_SYSTEM_UNITS: tuple[str, ...] = (
     "sentinel-healer.service",
+    "fritnet-host-hive.service",
+    "fritnet-client-ai.service",
+    "fritshield-updater.service",
     "ollama.service",
     "clamav-daemon.service",
     "sentinel-console-bridge.timer",
