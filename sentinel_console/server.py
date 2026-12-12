@@ -1009,7 +1009,20 @@ class ConsoleRuntime:
             load_state = str(item.get("load_state") or "unknown")
             active_state = str(item.get("active_state") or "unknown")
             sub_state = str(item.get("sub_state") or "unknown")
-            installed = load_state not in ("not-found", "masked")
+            if load_state in ("not-found", "masked"):
+                installed = False
+            elif load_state == "unknown":
+                installed = any(
+                    p.exists()
+                    for p in (
+                        Path(f"/etc/systemd/system/{unit_name}"),
+                        Path(f"/lib/systemd/system/{unit_name}"),
+                        Path(f"/usr/lib/systemd/system/{unit_name}"),
+                        Path.home() / ".config" / "systemd" / "user" / unit_name,
+                    )
+                )
+            else:
+                installed = True
             is_active = active_state in ("active", "activating")
             if installed and active_state in ("inactive", "failed", "dead", "deactivating"):
                 stopped_units.append(unit_name)
@@ -1789,7 +1802,8 @@ def make_handler(runtime: ConsoleRuntime) -> type[BaseHTTPRequestHandler]:
             if path == "/api/v1/actions":
                 if not self._check_actions_rate_limit():
                     return
-                acts = [a.to_public_dict() for a in runtime.actions.list_actions()]
+                include_all = qs.get("all", ["0"])[0].lower() in ("1", "true", "yes")
+                acts = [a.to_public_dict() for a in runtime.actions.list_actions(include_unavailable=include_all)]
                 self._send_json(HTTPStatus.OK, {"count": len(acts), "actions": acts})
                 return
 

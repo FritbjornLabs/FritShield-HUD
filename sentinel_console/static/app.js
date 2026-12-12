@@ -1770,10 +1770,24 @@
     const units = m.units || {};
     ["healer", "website", "ollama", "clamav"].forEach((k) => {
       const badge = document.getElementById(`unit-badge-${k}`);
+      const cb = document.getElementById(`monitor-opt-${k}`);
+      const row = cb ? cb.closest(".toggle-row") : null;
       const u = units[k];
+      const installed = u ? u.installed !== false : true;
+      if (cb) {
+        cb.disabled = !installed;
+        if (!installed) {
+          cb.checked = false;
+        }
+      }
+      if (row) {
+        row.classList.toggle("disabled", !installed);
+        row.style.opacity = installed ? "" : "0.45";
+        row.style.pointerEvents = installed ? "" : "none";
+      }
       if (badge && u) {
-        badge.textContent = u.active_state || "--";
-        badge.className = `unit-state-tag ${u.active ? "active" : "stopped"}`;
+        badge.textContent = installed ? (u.active_state || "--") : "not installed";
+        badge.className = `unit-state-tag ${installed && u.active ? "active" : "stopped"}`;
       }
     });
     document.getElementById("monitor-modal").classList.remove("hidden");

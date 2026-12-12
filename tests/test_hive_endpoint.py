@@ -202,6 +202,49 @@ class TestHiveTelemetryBridge(unittest.TestCase):
             server.server_close()
             runtime.stop()
 
+    def test_action_capability_filtering_and_monitoring_installed_flags(self) -> None:
+        from sentinel_console.actions import ActionRegistry
+
+        reg = ActionRegistry(
+            sentinel_stack_dir=self.root / "sentinel-stack",
+            console_repo_dir=self.root / "sentinel-console",
+            local_cache_path=self.root / "cache.json",
+            custom_actions_path=self.root / "custom.json",
+        )
+        with patch("sentinel_console.actions.detect_installed_capabilities", return_value=set()):
+            filtered_ids = {a.id for a in reg.list_actions()}
+            self.assertIn("suite-git-pull-all", filtered_ids)
+            self.assertIn("install-webapp", filtered_ids)
+            self.assertIn("monitoring-pause-cli", filtered_ids)
+            self.assertIn("monitoring-resume-cli", filtered_ids)
+            self.assertNotIn("sentinel-status", filtered_ids)
+            self.assertNotIn("website-scan", filtered_ids)
+            self.assertNotIn("hive-host-start", filtered_ids)
+            self.assertNotIn("net-wg-status", filtered_ids)
+
+            all_ids = {a.id for a in reg.list_actions(include_unavailable=True)}
+            self.assertIn("sentinel-status", all_ids)
+            self.assertIn("website-scan", all_ids)
+            self.assertIn("hive-host-start", all_ids)
+
+        server, runtime = create_server(self.cfg, enable_journal_watcher=False)
+        try:
+            state = runtime.get_monitoring_state(
+                services=[
+                    {"name": "sentinel-healer.service", "load_state": "not-found", "active_state": "inactive", "sub_state": "dead"},
+                    {"name": "website-sentinel.timer", "load_state": "not-found", "active_state": "inactive", "sub_state": "dead"},
+                    {"name": "ollama.service", "load_state": "loaded", "active_state": "active", "sub_state": "running"},
+                ]
+            )
+            units = state["units"]
+            self.assertFalse(units["healer"]["installed"])
+            self.assertFalse(units["website"]["installed"])
+            self.assertTrue(units["ollama"]["installed"])
+            self.assertTrue(units["ollama"]["active"])
+        finally:
+            server.server_close()
+            runtime.stop()
+
 
 if __name__ == "__main__":
     unittest.main()

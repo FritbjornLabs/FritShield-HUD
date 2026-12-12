@@ -30,9 +30,66 @@ class ConsoleAction:
     keep_open: bool = True
     cwd: str | None = None
     badge: str = "RUN"
+    requires_capability: str | None = None
 
     def to_public_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+
+def detect_installed_capabilities(sentinel_stack_dir: Path) -> set[str]:
+    """Detect which optional Sentinel / Fritnet / networking tools are installed locally."""
+    caps: set[str] = set()
+    home = Path.home()
+
+    if (
+        Path("/usr/local/bin/sentinel-healer").exists()
+        or Path("/etc/systemd/system/sentinel-healer.service").exists()
+    ):
+        caps.add("healer")
+
+    if (
+        (sentinel_stack_dir / "website-sentinel-agent" / ".env").is_file()
+        or Path("/etc/systemd/system/website-sentinel.timer").exists()
+        or (home / ".config" / "systemd" / "user" / "website-sentinel.timer").exists()
+    ):
+        caps.add("website_sentinel")
+
+    if (
+        Path("/etc/systemd/system/fritnet-host-hive.service").exists()
+        or (home / ".config" / "systemd" / "user" / "fritnet-host-hive.service").exists()
+        or (home / ".config" / "fritshield-net" / "hive_tokens").is_dir()
+    ):
+        caps.add("host_hive")
+
+    if (
+        (sentinel_stack_dir / "fritnet_hive.py").is_file()
+        or Path("/opt/sentinel-healer/fritnet_hive.py").is_file()
+        or Path("/etc/systemd/system/fritnet-client-ai.service").exists()
+    ):
+        caps.add("client_hive")
+
+    if shutil.which("ollama") is not None:
+        caps.add("ollama")
+
+    if Path("/usr/local/bin/agent-hands").exists():
+        caps.add("agent_hands")
+
+    if (sentinel_stack_dir / "scripts" / "train_gemma_from_gaps.py").is_file():
+        caps.add("sentinel_stack")
+
+    if shutil.which("tailscale") is not None:
+        caps.add("tailscale")
+
+    if shutil.which("wg") is not None:
+        caps.add("wireguard")
+
+    if shutil.which("ufw") is not None or Path("/usr/sbin/ufw").exists():
+        caps.add("ufw")
+
+    if shutil.which("smbstatus") is not None:
+        caps.add("samba")
+
+    return caps
 
 
 def default_actions(sentinel_stack_dir: Path, console_repo_dir: Path, local_cache_path: Path) -> list[ConsoleAction]:
@@ -52,6 +109,7 @@ def default_actions(sentinel_stack_dir: Path, console_repo_dir: Path, local_cach
             requires_root=True,
             confirm=False,
             badge="STATUS",
+            requires_capability="healer",
         ),
         ConsoleAction(
             id="sentinel-advice",
@@ -62,6 +120,7 @@ def default_actions(sentinel_stack_dir: Path, console_repo_dir: Path, local_cach
             requires_root=True,
             confirm=False,
             badge="ADVICE",
+            requires_capability="healer",
         ),
         ConsoleAction(
             id="verify-ledger",
@@ -72,6 +131,7 @@ def default_actions(sentinel_stack_dir: Path, console_repo_dir: Path, local_cach
             requires_root=True,
             confirm=False,
             badge="LEDGER",
+            requires_capability="healer",
         ),
         ConsoleAction(
             id="suite-git-pull-all",
@@ -104,6 +164,7 @@ def default_actions(sentinel_stack_dir: Path, console_repo_dir: Path, local_cach
             requires_root=False,
             confirm=False,
             badge="LOGS",
+            requires_capability="healer",
         ),
         ConsoleAction(
             id="website-scan",
@@ -119,6 +180,7 @@ def default_actions(sentinel_stack_dir: Path, console_repo_dir: Path, local_cach
             confirm=False,
             cwd=sdir + "/website-sentinel-agent",
             badge="SFTP",
+            requires_capability="website_sentinel",
         ),
         # Active Security Operations
         ConsoleAction(
@@ -130,6 +192,7 @@ def default_actions(sentinel_stack_dir: Path, console_repo_dir: Path, local_cach
             requires_root=True,
             confirm=False,
             badge="BRIDGE",
+            requires_capability="healer",
         ),
         ConsoleAction(
             id="immediate-scan",
@@ -140,6 +203,7 @@ def default_actions(sentinel_stack_dir: Path, console_repo_dir: Path, local_cach
             requires_root=True,
             confirm=True,
             badge="SCAN",
+            requires_capability="healer",
         ),
         ConsoleAction(
             id="test-alert",
@@ -150,6 +214,7 @@ def default_actions(sentinel_stack_dir: Path, console_repo_dir: Path, local_cach
             requires_root=True,
             confirm=True,
             badge="ALERT",
+            requires_capability="healer",
         ),
         ConsoleAction(
             id="restart-healer",
@@ -160,6 +225,33 @@ def default_actions(sentinel_stack_dir: Path, console_repo_dir: Path, local_cach
             requires_root=True,
             confirm=True,
             badge="SYSTEMD",
+            requires_capability="healer",
+        ),
+        ConsoleAction(
+            id="monitoring-pause-cli",
+            label="Pause Monitoring (Terminal)",
+            category="Operations",
+            description="Pause installed Sentinel / AI services in an interactive terminal (TTY fallback when desktop pkexec fails).",
+            command=(
+                f"sudo /usr/bin/python3 {shlex.quote(cdir + '/bridge/sentinel_pause_ctl.py')} --mode pause "
+                f"--units sentinel-healer.service fritnet-host-hive.service fritnet-client-ai.service fritshield-updater.service ollama.service clamav-daemon.service"
+            ),
+            requires_root=True,
+            confirm=True,
+            badge="PAUSE",
+        ),
+        ConsoleAction(
+            id="monitoring-resume-cli",
+            label="Resume Monitoring (Terminal)",
+            category="Operations",
+            description="Resume installed Sentinel / AI services in an interactive terminal (TTY fallback).",
+            command=(
+                f"sudo /usr/bin/python3 {shlex.quote(cdir + '/bridge/sentinel_pause_ctl.py')} --mode resume "
+                f"--units sentinel-healer.service fritnet-host-hive.service fritnet-client-ai.service fritshield-updater.service ollama.service clamav-daemon.service"
+            ),
+            requires_root=True,
+            confirm=False,
+            badge="RESUME",
         ),
         # AI & Autonomous Agents
         ConsoleAction(
@@ -182,6 +274,7 @@ def default_actions(sentinel_stack_dir: Path, console_repo_dir: Path, local_cach
             requires_root=False,
             confirm=False,
             badge="OLLAMA",
+            requires_capability="ollama",
         ),
         ConsoleAction(
             id="agent-hands-info",
@@ -192,6 +285,7 @@ def default_actions(sentinel_stack_dir: Path, console_repo_dir: Path, local_cach
             requires_root=False,
             confirm=False,
             badge="HANDS",
+            requires_capability="agent_hands",
         ),
         ConsoleAction(
             id="inspect-knowledge-gaps",
@@ -203,6 +297,7 @@ def default_actions(sentinel_stack_dir: Path, console_repo_dir: Path, local_cach
             confirm=False,
             cwd=sdir,
             badge="GAPS",
+            requires_capability="sentinel_stack",
         ),
         ConsoleAction(
             id="escalate-gaps-agent",
@@ -214,6 +309,7 @@ def default_actions(sentinel_stack_dir: Path, console_repo_dir: Path, local_cach
             confirm=False,
             cwd=sdir,
             badge="AGENT",
+            requires_capability="sentinel_stack",
         ),
         ConsoleAction(
             id="escalate-gaps-cloud",
@@ -225,6 +321,7 @@ def default_actions(sentinel_stack_dir: Path, console_repo_dir: Path, local_cach
             confirm=True,
             cwd=sdir,
             badge="CLOUD",
+            requires_capability="sentinel_stack",
         ),
         ConsoleAction(
             id="run-gemma-drills",
@@ -236,6 +333,7 @@ def default_actions(sentinel_stack_dir: Path, console_repo_dir: Path, local_cach
             confirm=False,
             cwd=sdir,
             badge="DRILLS",
+            requires_capability="sentinel_stack",
         ),
         ConsoleAction(
             id="rebuild-gemma-models",
@@ -247,6 +345,7 @@ def default_actions(sentinel_stack_dir: Path, console_repo_dir: Path, local_cach
             confirm=True,
             cwd=sdir,
             badge="TRAIN",
+            requires_capability="sentinel_stack",
         ),
         # Governance & Maintenance
         ConsoleAction(
@@ -259,6 +358,7 @@ def default_actions(sentinel_stack_dir: Path, console_repo_dir: Path, local_cach
             confirm=False,
             cwd=sdir,
             badge="TEST",
+            requires_capability="sentinel_stack",
         ),
         ConsoleAction(
             id="escalate-advice",
@@ -273,6 +373,7 @@ def default_actions(sentinel_stack_dir: Path, console_repo_dir: Path, local_cach
             requires_root=True,
             confirm=True,
             badge="APPROVAL",
+            requires_capability="healer",
         ),
         ConsoleAction(
             id="apply-advice",
@@ -287,6 +388,7 @@ def default_actions(sentinel_stack_dir: Path, console_repo_dir: Path, local_cach
             requires_root=True,
             confirm=True,
             badge="APPROVAL",
+            requires_capability="healer",
         ),
         ConsoleAction(
             id="install-bridge",
@@ -298,6 +400,7 @@ def default_actions(sentinel_stack_dir: Path, console_repo_dir: Path, local_cach
             confirm=True,
             cwd=cdir,
             badge="SETUP",
+            requires_capability="healer",
         ),
         ConsoleAction(
             id="install-webapp",
@@ -328,6 +431,7 @@ def default_actions(sentinel_stack_dir: Path, console_repo_dir: Path, local_cach
             confirm=False,
             cwd=sdir,
             badge="HOST",
+            requires_capability="host_hive",
         ),
         ConsoleAction(
             id="hive-configure-net",
@@ -339,6 +443,7 @@ def default_actions(sentinel_stack_dir: Path, console_repo_dir: Path, local_cach
             confirm=True,
             cwd=sdir,
             badge="UFW",
+            requires_capability="host_hive",
         ),
         ConsoleAction(
             id="hive-discover",
@@ -350,6 +455,7 @@ def default_actions(sentinel_stack_dir: Path, console_repo_dir: Path, local_cach
             confirm=False,
             cwd=sdir,
             badge="FIND",
+            requires_capability="client_hive",
         ),
         ConsoleAction(
             id="hive-client-start",
@@ -361,6 +467,7 @@ def default_actions(sentinel_stack_dir: Path, console_repo_dir: Path, local_cach
             confirm=False,
             cwd=sdir,
             badge="SYNC",
+            requires_capability="client_hive",
         ),
         ConsoleAction(
             id="hive-client-pair",
@@ -375,6 +482,7 @@ def default_actions(sentinel_stack_dir: Path, console_repo_dir: Path, local_cach
             confirm=False,
             cwd=sdir,
             badge="PAIR",
+            requires_capability="client_hive",
         ),
         ConsoleAction(
             id="hive-push-update",
@@ -385,6 +493,7 @@ def default_actions(sentinel_stack_dir: Path, console_repo_dir: Path, local_cach
             requires_root=True,
             confirm=True,
             badge="HIVE-UPD",
+            requires_capability="host_hive",
         ),
         ConsoleAction(
             id="hive-push-clam",
@@ -395,6 +504,7 @@ def default_actions(sentinel_stack_dir: Path, console_repo_dir: Path, local_cach
             requires_root=True,
             confirm=True,
             badge="HIVE-AV",
+            requires_capability="host_hive",
         ),
         # Local & Remote Networking / VPN / Tunnels
         ConsoleAction(
@@ -406,6 +516,7 @@ def default_actions(sentinel_stack_dir: Path, console_repo_dir: Path, local_cach
             requires_root=False,
             confirm=False,
             badge="VPN",
+            requires_capability="tailscale",
         ),
         ConsoleAction(
             id="net-wg-status",
@@ -416,6 +527,7 @@ def default_actions(sentinel_stack_dir: Path, console_repo_dir: Path, local_cach
             requires_root=True,
             confirm=False,
             badge="WG",
+            requires_capability="wireguard",
         ),
         ConsoleAction(
             id="net-ufw-status",
@@ -426,6 +538,7 @@ def default_actions(sentinel_stack_dir: Path, console_repo_dir: Path, local_cach
             requires_root=True,
             confirm=False,
             badge="UFW",
+            requires_capability="ufw",
         ),
         ConsoleAction(
             id="net-smb-status",
@@ -436,6 +549,7 @@ def default_actions(sentinel_stack_dir: Path, console_repo_dir: Path, local_cach
             requires_root=True,
             confirm=False,
             badge="SMB3",
+            requires_capability="samba",
         ),
     ]
 
@@ -541,7 +655,7 @@ class ActionRegistry:
         self.local_cache_path = local_cache_path
         self.custom_actions_path = custom_actions_path
 
-    def list_actions(self) -> list[ConsoleAction]:
+    def list_actions(self, include_unavailable: bool = False) -> list[ConsoleAction]:
         actions: dict[str, ConsoleAction] = {
             a.id: a
             for a in default_actions(self.sentinel_stack_dir, self.console_repo_dir, self.local_cache_path)
@@ -557,10 +671,18 @@ class ActionRegistry:
                                 actions[validated.id] = validated
             except Exception:
                 pass
-        return list(actions.values())
+        result = list(actions.values())
+        if include_unavailable:
+            return result
+        caps = detect_installed_capabilities(self.sentinel_stack_dir)
+        return [
+            a
+            for a in result
+            if a.requires_capability is None or a.requires_capability in caps
+        ]
 
     def get_action(self, action_id: str) -> ConsoleAction | None:
-        for a in self.list_actions():
+        for a in self.list_actions(include_unavailable=True):
             if a.id == action_id:
                 return a
         return None
