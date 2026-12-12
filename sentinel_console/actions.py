@@ -387,6 +387,26 @@ def default_actions(sentinel_stack_dir: Path, console_repo_dir: Path, local_cach
             cwd=sdir,
             badge="PAIR",
         ),
+        ConsoleAction(
+            id="hive-push-update",
+            label="Push Update to Workstations",
+            category="Fritnet Hive",
+            description="Push an allowlisted clean-tree git pull (--ff-only) command from the Host to all connected workstations.",
+            command="pkexec /usr/bin/python3 /opt/sentinel-healer/fritnet_hive.py push-command --node '*' --cmd suite_update",
+            requires_root=True,
+            confirm=True,
+            badge="HIVE-UPD",
+        ),
+        ConsoleAction(
+            id="hive-push-clam",
+            label="Push ClamAV Scan to Workstations",
+            category="Fritnet Hive",
+            description="Push an allowlisted ClamAV scan command from the Host to all connected workstations.",
+            command="pkexec /usr/bin/python3 /opt/sentinel-healer/fritnet_hive.py push-command --node '*' --cmd clam_scan",
+            requires_root=True,
+            confirm=True,
+            badge="HIVE-AV",
+        ),
         # Local & Remote Networking / VPN / Tunnels
         ConsoleAction(
             id="net-tailscale-status",
