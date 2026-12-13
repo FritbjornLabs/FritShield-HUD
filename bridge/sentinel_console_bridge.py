@@ -129,12 +129,38 @@ def _read_text_bounded(path: Path, max_bytes: int) -> str | None:
     return raw.decode("utf-8", errors="replace")
 
 
-def _count_jsonl(path: Path, *, max_entries: int = 50) -> tuple[int, list[dict[str, str]], list[dict[str, Any]]]:
+def _extract_fleet_fields(obj: dict[str, Any]) -> dict[str, Any]:
+    """Extract optional redacted FritNet fleet metadata fields when present."""
+    fleet: dict[str, Any] = {}
+    src_node = obj.get("source_node")
+    if isinstance(src_node, str) and src_node.strip():
+        fleet["source_node"] = redact_secrets(src_node.strip())[:64]
+    active_model = obj.get("active_model")
+    if isinstance(active_model, str):
+        stripped_model = active_model.strip()
+        if stripped_model:
+            fleet["active_model"] = redact_secrets(stripped_model)[:80]
+        elif active_model == "":
+            fleet["active_model"] = ""
+    raw_skills = obj.get("skill_refs")
+    if isinstance(raw_skills, list):
+        fleet["skill_refs"] = [
+            redact_secrets(s)[:64]
+            for s in raw_skills
+            if isinstance(s, str) and s.strip()
+        ][:16]
+    hw_tier = obj.get("hardware_tier")
+    if isinstance(hw_tier, int) and not isinstance(hw_tier, bool):
+        fleet["hardware_tier"] = hw_tier
+    return fleet
+
+
+def _count_jsonl(path: Path, *, max_entries: int = 50) -> tuple[int, list[dict[str, Any]], list[dict[str, Any]]]:
     text = _read_text_bounded(path, MAX_JSONL_BYTES)
     if text is None:
         return 0, [], []
     count = 0
-    recent: list[dict[str, str]] = []
+    recent: list[dict[str, Any]] = []
     entries: list[dict[str, Any]] = []
     for line in text.splitlines():
         line = line.strip()
@@ -144,12 +170,15 @@ def _count_jsonl(path: Path, *, max_entries: int = 50) -> tuple[int, list[dict[s
             obj = json.loads(line)
             if isinstance(obj, dict):
                 count += 1
-                item_short = {
+                item_short: dict[str, Any] = {
                     "topic": redact_secrets(str(obj.get("topic") or "unknown"))[:120],
                     "anomaly_code": redact_secrets(str(obj.get("anomaly_code") or ""))[:80],
                     "source": redact_secrets(str(obj.get("source") or "unknown"))[:60],
                     "timestamp_utc": str(obj.get("timestamp_utc") or "")[:40],
                 }
+                fleet_fields = _extract_fleet_fields(obj)
+                if fleet_fields:
+                    item_short.update(fleet_fields)
                 recent.append(item_short)
                 if max_entries > 0:
                     avoided = obj.get("avoided_guess")

@@ -1147,8 +1147,24 @@
         const req = kl.required || {};
         const opt = kl.optional || {};
         const recent = (opt.recent_gaps || [])
-          .map((g) => `<span class="kl-gap-chip">${esc(g.topic || g.skill || "gap")}</span>`)
+          .map((g) => {
+            const nodeTag = g.source_node ? `[${esc(g.source_node)}] ` : "";
+            const modelTag = g.active_model ? ` (${esc(g.active_model)})` : "";
+            const titleParts = [];
+            if (g.anomaly_code) titleParts.push(g.anomaly_code);
+            if (g.source_node) titleParts.push(`node=${g.source_node}`);
+            if (g.active_model) titleParts.push(`model=${g.active_model}`);
+            if (Array.isArray(g.skill_refs) && g.skill_refs.length) titleParts.push(`skills=${g.skill_refs.join(",")}`);
+            if (g.hardware_tier != null) titleParts.push(`tier=${g.hardware_tier}`);
+            const titleAttr = titleParts.length ? ` title="${esc(titleParts.join(" | "))}"` : "";
+            return `<span class="kl-gap-chip"${titleAttr}>${nodeTag}${esc(g.topic || g.skill || "gap")}${modelTag}</span>`;
+          })
           .join("");
+        const fmq = opt.fleet_model_quality && typeof opt.fleet_model_quality === "object" ? opt.fleet_model_quality : null;
+        const fleetAgreeVal =
+          fmq && fmq.fleet_agreement_rate != null && Number.isFinite(Number(fmq.fleet_agreement_rate))
+            ? `${Math.round(Number(fmq.fleet_agreement_rate) * 100)}%`
+            : "N/A";
         klEl.innerHTML = `
           <div class="kl-section-label">
             <span>Required Knowledgebank Metrics <span class="kl-tag kl-tag-req">${esc(kl.status || "UNKNOWN")}</span></span>
@@ -1169,6 +1185,8 @@
               <div class="bridge-stat"><div class="bridge-stat-k">Escalation</div><div class="bridge-stat-v">${req.escalation_triggered ? "TRIGGERED" : "Standby"}</div></div>
               <div class="bridge-stat"><div class="bridge-stat-k">Agent Handoff</div><div class="bridge-stat-v">${opt.agent_handoff_ready ? "READY" : "Idle"}</div></div>
               <div class="bridge-stat"><div class="bridge-stat-k">Cloud Proposals</div><div class="bridge-stat-v">${opt.cloud_proposal_ready ? `${opt.cloud_proposal_valid_count} valid` : "None"}</div></div>
+              <div class="bridge-stat"><div class="bridge-stat-k">Fleet Gaps</div><div class="bridge-stat-v">${esc(opt.fleet_gaps_count ?? "N/A")}</div></div>
+              <div class="bridge-stat"><div class="bridge-stat-k">Fleet Agreement</div><div class="bridge-stat-v">${esc(fleetAgreeVal)}</div></div>
             </div>
             ${recent ? `<div class="kl-recent"><span>Recent topics:</span>${recent}</div>` : ""}
           `
@@ -2186,11 +2204,18 @@
       const cloudEsc = data.cloud_escalations || [];
       const aiAdvisories = data.ai_advisories || [];
       const peerClam = data.peer_clam_results || [];
+      const mqs = data.model_quality_summary && typeof data.model_quality_summary === "object" ? data.model_quality_summary : null;
+      const fleetGaps = Array.isArray(data.fleet_knowledge_gaps) ? data.fleet_knowledge_gaps : [];
+      const agreeTxt =
+        mqs && mqs.fleet_agreement_rate != null && Number.isFinite(Number(mqs.fleet_agreement_rate))
+          ? ` | Fleet Agreement: ${Math.round(Number(mqs.fleet_agreement_rate) * 100)}%`
+          : "";
+      const fleetGapsTxt = fleetGaps.length ? ` | Fleet Gaps: ${fleetGaps.length}` : "";
       summaryEl.textContent =
         `Host: ${data.host || "-"} | Nodes: ${data.node_count || 0} | Rule v${data.rule_version || 0} | ` +
         `ClamAV: ${clam.status || "idle"} (infected: ${clamInfected}, paths: ${clamPaths}) | ` +
         `Peer Clam: ${peerClam.length} | AI Advisories: ${aiAdvisories.length} | Cloud Proxy: ${cloudEsc.length} | ` +
-        `Alerts: ${alerts.length} | Tasks (Q:${q.queued || 0} D:${q.dispatched || 0} C:${q.completed || 0})${updText}`;
+        `Alerts: ${alerts.length} | Tasks (Q:${q.queued || 0} D:${q.dispatched || 0} C:${q.completed || 0})${agreeTxt}${fleetGapsTxt}${updText}`;
 
       gridEl.textContent = "";
       if (!nodes.length) {
@@ -2222,6 +2247,14 @@
           `Services: ${svcSummary || "n/a"}`,
           `Escalated: ${n.escalated_count || 0} | Filtered Noise: ${n.noise_filtered_count || 0}`,
         ];
+        if (n.ollama_vs_deterministic_agreement != null && Number.isFinite(Number(n.ollama_vs_deterministic_agreement))) {
+          const pct = Math.round(Number(n.ollama_vs_deterministic_agreement) * 100);
+          const mq = n.model_quality && typeof n.model_quality === "object" ? n.model_quality : null;
+          const mqExtra = mq
+            ? ` (cycles=${mq.ollama_cycles ?? 0}, fallbacks=${mq.fallback_cycles ?? 0}, overrides=${mq.tier1_overrides ?? 0}, contradictions=${mq.contradictions ?? 0})`
+            : "";
+          lines.push(`Agreement: ${pct}%${mqExtra}`);
+        }
         if (n.ai_report && typeof n.ai_report === "object") {
           const ar = n.ai_report;
           const skillsTxt = Array.isArray(ar.skill_refs) && ar.skill_refs.length ? ar.skill_refs.join(", ") : "none";
