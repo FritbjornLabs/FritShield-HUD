@@ -84,7 +84,7 @@ class TestHiveTelemetryBridge(unittest.TestCase):
 
             # Check Fritnet Hive Command Deck actions are registered
             conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
-            conn.request("GET", "/api/v1/actions", headers={"Host": f"127.0.0.1:{port}"})
+            conn.request("GET", "/api/v1/actions?all=1", headers={"Host": f"127.0.0.1:{port}"})
             act_resp = conn.getresponse()
             self.assertEqual(act_resp.status, 200)
             actions = json.loads(act_resp.read().decode("utf-8"))["actions"]

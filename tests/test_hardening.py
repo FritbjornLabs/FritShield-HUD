@@ -561,7 +561,7 @@ class TestEphemeralTokenAndRateLimiting(unittest.TestCase):
                 local_cache_path=Path(td) / "bridge.json",
                 custom_actions_path=Path(td) / "actions.json",
             )
-            ids = {a.id for a in reg.list_actions()}
+            ids = {a.id for a in reg.list_actions(include_unavailable=True)}
             for expected in ("net-tailscale-status", "net-wg-status", "net-ufw-status", "net-smb-status"):
                 self.assertIn(expected, ids)
 
