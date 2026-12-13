@@ -137,18 +137,18 @@ def default_actions(sentinel_stack_dir: Path, console_repo_dir: Path, local_cach
             id="suite-git-pull-all",
             label="Git Pull All Suite Repos",
             category="Governance",
-            description="Run clean-tree git pull --ff-only across sentinel-stack, sentinel-console, and fritshield-net (plus suite updater check).",
+            description="Run suite_updater (--check-now) to pull, deploy, and restart services, then pull any remaining clean repos.",
             command=(
+                "if [ -f /opt/sentinel-healer/updater/suite_updater.py ]; then "
+                "pkexec /usr/bin/python3 /opt/sentinel-healer/updater/suite_updater.py --check-now || true; "
+                "fi; "
                 f"for r in {shlex.quote(sdir)} {shlex.quote(cdir)} \"$HOME/fritshield-net\"; do "
                 "[ -d \"$r/.git\" ] || continue; "
-                "echo \"==> Updating $r\"; "
+                "echo \"==> Checking $r\"; "
                 "if [ -z \"$(git -C \"$r\" status --porcelain)\" ]; then "
                 "git -C \"$r\" pull --ff-only origin main || true; "
                 "else echo \"  [SKIP] dirty working tree in $r\"; fi; "
-                "done; "
-                "if [ -f /opt/sentinel-healer/updater/suite_updater.py ]; then "
-                "pkexec /usr/bin/python3 /opt/sentinel-healer/updater/suite_updater.py --check-now || true; "
-                "fi"
+                "done"
             ),
             requires_root=False,
             confirm=True,
