@@ -149,6 +149,10 @@ class HiveSnapshotClient:
                 "cloud_escalations": [],
                 "remote_targets": [],
                 "ledger_tip": None,
+                "posture": None,
+                "c2_directives": None,
+                "ai_advisories": [],
+                "peer_clam_results": [],
             }
 
         collected_at = _safe_float(raw.get("collected_at", 0))
@@ -173,6 +177,10 @@ class HiveSnapshotClient:
             "cloud_escalations": list(raw.get("cloud_escalations", [])),
             "remote_targets": list(raw.get("remote_targets", [])),
             "ledger_tip": raw.get("ledger_tip"),
+            "posture": raw.get("posture"),
+            "c2_directives": raw.get("c2_directives"),
+            "ai_advisories": list(raw.get("ai_advisories") or []),
+            "peer_clam_results": list(raw.get("peer_clam_results") or []),
         }
 
 

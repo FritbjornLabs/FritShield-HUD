@@ -1353,6 +1353,7 @@ def build_openapi_spec(host: str, port: int) -> dict[str, Any]:
                                     "all",
                                     "sentinel-healer",
                                     "website-sentinel",
+                                    "fritnet-hive",
                                     "ollama",
                                     "actions",
                                     "agent-escalations",
@@ -1371,6 +1372,7 @@ def build_openapi_spec(host: str, port: int) -> dict[str, Any]:
                                 "default": "all",
                                 "enum": [
                                     "all",
+                                    "hive",
                                     "escalation",
                                     "ai_advisor",
                                     "knowledge_gap",
