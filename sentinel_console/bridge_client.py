@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import re
 import stat
 import time
 from pathlib import Path
@@ -21,6 +22,94 @@ def _safe_float(value: Any, default: float = 0.0) -> float:
     except (TypeError, ValueError):
         return default
     return parsed if math.isfinite(parsed) else default
+
+
+_PEM_KEY_RE = re.compile(
+    r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----"
+)
+_TELEGRAM_TOKEN_RE = re.compile(r"\b\d{7,12}:[A-Za-z0-9_-]{30,}\b")
+_GOOGLE_API_KEY_RE = re.compile(r"\bAIza[0-9A-Za-z_-]{20,}\b")
+_AUTH_BEARER_RE = re.compile(
+    r"(?i)(authorization\s*[:=]\s*bearer\s+|bearer\s+)[A-Za-z0-9._~+/=-]{8,}"
+)
+_KV_SECRET_RE = re.compile(
+    r"(?i)\b(HOST_PASSWORD|SSH_PASSWORD|GEMINI_API_KEY|TELEGRAM_BOT_TOKEN|"
+    r"ALERT_WEBHOOK_SECRET|NTFY_TOKEN|webhook_hmac_secret|ntfy_token|"
+    r"bot_token|api_key|password|passwd|secret|token)\b"
+    r"(\s*[:=]\s*)"
+    r"(\"[^\"\r\n]*\"|'[^'\r\n]*'|[^\s,;}\]]+)"
+)
+
+
+def _redact_secrets(text: str) -> str:
+    if not text:
+        return text
+    masked = _PEM_KEY_RE.sub("[REDACTED_PRIVATE_KEY]", text)
+    masked = _TELEGRAM_TOKEN_RE.sub("[REDACTED_TELEGRAM_TOKEN]", masked)
+    masked = _GOOGLE_API_KEY_RE.sub("[REDACTED_API_KEY]", masked)
+    masked = _AUTH_BEARER_RE.sub(r"\1[REDACTED]", masked)
+    masked = _KV_SECRET_RE.sub(r"\1\2[REDACTED]", masked)
+    return masked
+
+
+def _sanitize_fleet_knowledge_gaps(raw_gaps: Any) -> list[dict[str, Any]]:
+    if not isinstance(raw_gaps, list):
+        return []
+    cleaned: list[dict[str, Any]] = []
+    for item in raw_gaps[:50]:
+        if not isinstance(item, dict):
+            continue
+        entry: dict[str, Any] = {
+            "timestamp_utc": str(item.get("timestamp_utc") or "")[:40],
+            "source": _redact_secrets(str(item.get("source") or "unknown"))[:60],
+            "topic": _redact_secrets(str(item.get("topic") or "unknown"))[:120],
+            "anomaly_code": _redact_secrets(str(item.get("anomaly_code") or ""))[:80],
+        }
+        if isinstance(item.get("model"), str):
+            entry["model"] = _redact_secrets(item["model"])[:80]
+        if isinstance(item.get("what_was_unknown"), str):
+            entry["what_was_unknown"] = _redact_secrets(item["what_was_unknown"])[:300]
+        if isinstance(item.get("component"), str):
+            entry["component"] = _redact_secrets(item["component"])[:120]
+        src_node = item.get("source_node")
+        if isinstance(src_node, str) and src_node.strip():
+            entry["source_node"] = _redact_secrets(src_node.strip())[:64]
+        active_model = item.get("active_model")
+        if isinstance(active_model, str):
+            stripped_model = active_model.strip()
+            if stripped_model:
+                entry["active_model"] = _redact_secrets(stripped_model)[:80]
+            elif active_model == "":
+                entry["active_model"] = ""
+        raw_skills = item.get("skill_refs")
+        if isinstance(raw_skills, list):
+            entry["skill_refs"] = [
+                _redact_secrets(s)[:64]
+                for s in raw_skills
+                if isinstance(s, str) and s.strip()
+            ][:16]
+        hw_tier = item.get("hardware_tier")
+        if isinstance(hw_tier, int) and not isinstance(hw_tier, bool):
+            entry["hardware_tier"] = hw_tier
+        cleaned.append(entry)
+    return cleaned
+
+
+def _sanitize_model_quality_summary(raw_summary: Any) -> dict[str, Any] | None:
+    if not isinstance(raw_summary, dict):
+        return None
+    out: dict[str, Any] = {}
+    for k, v in list(raw_summary.items())[:24]:
+        key = str(k)[:64]
+        if v is None or isinstance(v, bool):
+            out[key] = v
+        elif isinstance(v, int):
+            out[key] = v
+        elif isinstance(v, float):
+            out[key] = v if math.isfinite(v) else None
+        elif isinstance(v, str):
+            out[key] = _redact_secrets(v)[:120]
+    return out
 
 
 class BridgeClient:
@@ -153,6 +242,8 @@ class HiveSnapshotClient:
                 "c2_directives": None,
                 "ai_advisories": [],
                 "peer_clam_results": [],
+                "model_quality_summary": None,
+                "fleet_knowledge_gaps": [],
             }
 
         collected_at = _safe_float(raw.get("collected_at", 0))
@@ -181,6 +272,8 @@ class HiveSnapshotClient:
             "c2_directives": raw.get("c2_directives"),
             "ai_advisories": list(raw.get("ai_advisories") or []),
             "peer_clam_results": list(raw.get("peer_clam_results") or []),
+            "model_quality_summary": _sanitize_model_quality_summary(raw.get("model_quality_summary")),
+            "fleet_knowledge_gaps": _sanitize_fleet_knowledge_gaps(raw.get("fleet_knowledge_gaps")),
         }
 
 

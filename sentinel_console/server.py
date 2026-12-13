@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import collections
 import concurrent.futures
+from datetime import datetime, timezone
 import hashlib
 import ipaddress
 import json
@@ -571,12 +572,19 @@ class ConsoleRuntime:
         ollama: dict[str, Any] | None = None,
         bridge_data: dict[str, Any] | None = None,
         journal_summary: dict[str, Any] | None = None,
+        hive_data: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         snap = self.current_snapshot() if (raw_local is None or ollama is None) else {}
         local = raw_local if isinstance(raw_local, dict) else (snap.get("knowledge_loop_raw") or {})
         ol = ollama if isinstance(ollama, dict) else (snap.get("ollama") or {})
         b = bridge_data if isinstance(bridge_data, dict) else self.bridge.read()
         js = journal_summary if isinstance(journal_summary, dict) else self.watcher.get_summary()
+        if isinstance(hive_data, dict):
+            h = hive_data
+        elif getattr(self, "hive", None) is not None:
+            h = self.hive.read()
+        else:
+            h = {}
 
         installed_names = [str(m.get("name", "")) for m in (ol.get("installed_models") or [])]
         gemma_profiles = [n for n in installed_names if n.startswith(("gemma4-fast", "gemma4-smart"))]
@@ -599,11 +607,63 @@ class ConsoleRuntime:
         else:
             status = "NOT_DETECTED"
 
-        recent_topics: list[dict[str, str]] = []
+        hive_connected = bool(h.get("connected", False))
+        raw_fleet_gaps = h.get("fleet_knowledge_gaps") if hive_connected else []
+        hive_fleet_gaps = [g for g in raw_fleet_gaps if isinstance(g, dict)] if isinstance(raw_fleet_gaps, list) else []
+        fleet_model_quality = h.get("model_quality_summary") if (hive_connected and isinstance(h.get("model_quality_summary"), dict)) else None
+
+        raw_merged: list[dict[str, Any]] = []
         if b_gaps and isinstance(b_gaps.get("recent_gaps"), list):
-            recent_topics.extend(b_gaps["recent_gaps"])
+            raw_merged.extend(item for item in b_gaps["recent_gaps"] if isinstance(item, dict))
         if isinstance(local.get("recent_user_gaps"), list):
-            recent_topics.extend(local["recent_user_gaps"])
+            raw_merged.extend(item for item in local["recent_user_gaps"] if isinstance(item, dict))
+        if hive_fleet_gaps:
+            raw_merged.extend(hive_fleet_gaps)
+
+        recent_topics: list[dict[str, Any]] = []
+        seen_gap_keys: set[tuple[str, str, str, str]] = set()
+        for item in raw_merged:
+            ts_utc = str(item.get("timestamp_utc") or "")[:40]
+            ts_norm = ""
+            if ts_utc:
+                try:
+                    dt = datetime.fromisoformat(ts_utc.replace("Z", "+00:00"))
+                    if dt.tzinfo is not None:
+                        dt = dt.astimezone(timezone.utc)
+                    ts_norm = dt.strftime("%Y-%m-%dT%H:%M:%S")
+                except ValueError:
+                    ts_norm = ts_utc[:19]
+            src_node = item.get("source_node")
+            src_node_str = src_node.strip()[:64] if isinstance(src_node, str) and src_node.strip() else ""
+            anomaly_code = str(item.get("anomaly_code") or "")[:80]
+            topic = str(item.get("topic") or "unknown")[:120]
+            dedup_key = (ts_norm, src_node_str, anomaly_code, topic)
+            if dedup_key in seen_gap_keys:
+                continue
+            seen_gap_keys.add(dedup_key)
+
+            entry: dict[str, Any] = {
+                "topic": topic,
+                "anomaly_code": anomaly_code,
+                "source": str(item.get("source") or "unknown")[:60],
+                "timestamp_utc": ts_utc,
+            }
+            if src_node_str:
+                entry["source_node"] = src_node_str
+            active_model = item.get("active_model")
+            if isinstance(active_model, str):
+                stripped_model = active_model.strip()
+                if stripped_model:
+                    entry["active_model"] = stripped_model[:80]
+                elif active_model == "":
+                    entry["active_model"] = ""
+            raw_skills = item.get("skill_refs")
+            if isinstance(raw_skills, list):
+                entry["skill_refs"] = [s[:64] for s in raw_skills if isinstance(s, str) and s.strip()][:16]
+            hw_tier = item.get("hardware_tier")
+            if isinstance(hw_tier, int) and not isinstance(hw_tier, bool):
+                entry["hardware_tier"] = hw_tier
+            recent_topics.append(entry)
 
         return {
             "status": status,
@@ -637,7 +697,9 @@ class ConsoleRuntime:
                 "cloud_proposal_rejected_count": int(opt_art.get("cloud_proposal_rejected_count", 0)),
                 "cloud_proposal_ts": opt_art.get("cloud_proposal_ts"),
                 "cloud_proposal_error": str(opt_art.get("cloud_proposal_error") or ""),
-                "recent_gaps": recent_topics[-6:],
+                "fleet_gaps_count": len(hive_fleet_gaps) if hive_connected else None,
+                "fleet_model_quality": fleet_model_quality,
+                "recent_gaps": recent_topics[-12:],
             },
         }
 

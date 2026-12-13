@@ -6,6 +6,7 @@ import glob
 import json
 import os
 import platform
+import re
 import shutil
 import socket
 import subprocess
@@ -335,11 +336,64 @@ def _read_ollama_status(ollama_url: str) -> dict[str, Any]:
     return res
 
 
-def _count_jsonl_entries(path: Path, max_lines: int = 50000) -> tuple[int, list[dict[str, str]]]:
+_PEM_KEY_RE = re.compile(
+    r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----"
+)
+_TELEGRAM_TOKEN_RE = re.compile(r"\b\d{7,12}:[A-Za-z0-9_-]{30,}\b")
+_GOOGLE_API_KEY_RE = re.compile(r"\bAIza[0-9A-Za-z_-]{20,}\b")
+_AUTH_BEARER_RE = re.compile(
+    r"(?i)(authorization\s*[:=]\s*bearer\s+|bearer\s+)[A-Za-z0-9._~+/=-]{8,}"
+)
+_KV_SECRET_RE = re.compile(
+    r"(?i)\b(HOST_PASSWORD|SSH_PASSWORD|GEMINI_API_KEY|TELEGRAM_BOT_TOKEN|"
+    r"ALERT_WEBHOOK_SECRET|NTFY_TOKEN|webhook_hmac_secret|ntfy_token|"
+    r"bot_token|api_key|password|passwd|secret|token)\b"
+    r"(\s*[:=]\s*)"
+    r"(\"[^\"\r\n]*\"|'[^'\r\n]*'|[^\s,;}\]]+)"
+)
+
+
+def _redact_secrets(text: str) -> str:
+    if not text:
+        return text
+    masked = _PEM_KEY_RE.sub("[REDACTED_PRIVATE_KEY]", text)
+    masked = _TELEGRAM_TOKEN_RE.sub("[REDACTED_TELEGRAM_TOKEN]", masked)
+    masked = _GOOGLE_API_KEY_RE.sub("[REDACTED_API_KEY]", masked)
+    masked = _AUTH_BEARER_RE.sub(r"\1[REDACTED]", masked)
+    masked = _KV_SECRET_RE.sub(r"\1\2[REDACTED]", masked)
+    return masked
+
+
+def _extract_fleet_fields(obj: dict[str, Any]) -> dict[str, Any]:
+    fleet: dict[str, Any] = {}
+    src_node = obj.get("source_node")
+    if isinstance(src_node, str) and src_node.strip():
+        fleet["source_node"] = _redact_secrets(src_node.strip())[:64]
+    active_model = obj.get("active_model")
+    if isinstance(active_model, str):
+        stripped_model = active_model.strip()
+        if stripped_model:
+            fleet["active_model"] = _redact_secrets(stripped_model)[:80]
+        elif active_model == "":
+            fleet["active_model"] = ""
+    raw_skills = obj.get("skill_refs")
+    if isinstance(raw_skills, list):
+        fleet["skill_refs"] = [
+            _redact_secrets(s)[:64]
+            for s in raw_skills
+            if isinstance(s, str) and s.strip()
+        ][:16]
+    hw_tier = obj.get("hardware_tier")
+    if isinstance(hw_tier, int) and not isinstance(hw_tier, bool):
+        fleet["hardware_tier"] = hw_tier
+    return fleet
+
+
+def _count_jsonl_entries(path: Path, max_lines: int = 50000) -> tuple[int, list[dict[str, Any]]]:
     if not path.is_file() or path.is_symlink():
         return 0, []
     count = 0
-    recent: list[dict[str, str]] = []
+    recent: list[dict[str, Any]] = []
     try:
         with path.open("r", encoding="utf-8", errors="replace") as fh:
             for idx, raw_line in enumerate(fh):
@@ -352,14 +406,16 @@ def _count_jsonl_entries(path: Path, max_lines: int = 50000) -> tuple[int, list[
                     obj = json.loads(line)
                     if isinstance(obj, dict):
                         count += 1
-                        recent.append(
-                            {
-                                "topic": str(obj.get("topic") or "unknown")[:120],
-                                "anomaly_code": str(obj.get("anomaly_code") or "")[:80],
-                                "source": str(obj.get("source") or "unknown")[:60],
-                                "timestamp_utc": str(obj.get("timestamp_utc") or "")[:40],
-                            }
-                        )
+                        item: dict[str, Any] = {
+                            "topic": _redact_secrets(str(obj.get("topic") or "unknown"))[:120],
+                            "anomaly_code": _redact_secrets(str(obj.get("anomaly_code") or ""))[:80],
+                            "source": _redact_secrets(str(obj.get("source") or "unknown"))[:60],
+                            "timestamp_utc": str(obj.get("timestamp_utc") or "")[:40],
+                        }
+                        fleet_fields = _extract_fleet_fields(obj)
+                        if fleet_fields:
+                            item.update(fleet_fields)
+                        recent.append(item)
                 except Exception:
                     continue
     except OSError:
