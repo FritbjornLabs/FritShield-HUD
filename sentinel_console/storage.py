@@ -70,6 +70,8 @@ def extract_event_tags(
         or "gemma" in text
         or "run-gemma-drills" in text
         or "rebuild-gemma-models" in text
+        or "[ai_report]" in text
+        or det.get("hive_event") == "ai_report"
     ):
         add("gemma")
 
@@ -139,7 +141,20 @@ def extract_event_tags(
     ):
         add("network")
 
-    if any(k in text for k in ("clamav", "clamd", "freshclam", "malware", "rootkit", "virus")):
+    if (
+        source == "fritnet-hive"
+        or category == "hive"
+        or "[fritnet-host-hive]" in text
+        or "[ai_report]" in text
+        or "[clam_result]" in text
+    ):
+        add("hive")
+
+    if (
+        det.get("hive_event") == "clam_result"
+        or "[clam_result]" in text
+        or any(k in text for k in ("clamav", "clamd", "freshclam", "malware", "rootkit", "virus"))
+    ):
         add("malware")
 
     if category == "vault_ledger" or any(
@@ -228,6 +243,7 @@ def event_matches_filter(
             if event.get("severity") not in ("warn", "alert") and event.get("category") not in ("error", "warning"):
                 return False
         elif cat_f in (
+            "hive",
             "escalation",
             "ai_advisor",
             "knowledge_gap",

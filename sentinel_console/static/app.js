@@ -898,6 +898,7 @@
         const tags = (ev.details && Array.isArray(ev.details.tags)) ? ev.details.tags : [];
         if (!tags.length) return "";
         const clsMap = {
+          hive: "ev-tag-hive",
           escalation: "ev-tag-escalation",
           gemini: "ev-tag-gemini",
           gemma: "ev-tag-gemma",
@@ -2180,10 +2181,15 @@
       const alerts = data.correlation_alerts || [];
       const q = data.delegation_queue || {};
       const clam = data.clam_scan || {};
+      const clamInfected = Array.isArray(clam.infected) ? clam.infected.length : Number(clam.infected_count || 0);
+      const clamPaths = Array.isArray(clam.scanned_paths) ? clam.scanned_paths.length : 0;
       const cloudEsc = data.cloud_escalations || [];
+      const aiAdvisories = data.ai_advisories || [];
+      const peerClam = data.peer_clam_results || [];
       summaryEl.textContent =
         `Host: ${data.host || "-"} | Nodes: ${data.node_count || 0} | Rule v${data.rule_version || 0} | ` +
-        `ClamAV: ${clam.status || "idle"} | Cloud Proxy: ${cloudEsc.length} | ` +
+        `ClamAV: ${clam.status || "idle"} (infected: ${clamInfected}, paths: ${clamPaths}) | ` +
+        `Peer Clam: ${peerClam.length} | AI Advisories: ${aiAdvisories.length} | Cloud Proxy: ${cloudEsc.length} | ` +
         `Alerts: ${alerts.length} | Tasks (Q:${q.queued || 0} D:${q.dispatched || 0} C:${q.completed || 0})${updText}`;
 
       gridEl.textContent = "";
@@ -2216,6 +2222,42 @@
           `Services: ${svcSummary || "n/a"}`,
           `Escalated: ${n.escalated_count || 0} | Filtered Noise: ${n.noise_filtered_count || 0}`,
         ];
+        if (n.ai_report && typeof n.ai_report === "object") {
+          const ar = n.ai_report;
+          const skillsTxt = Array.isArray(ar.skill_refs) && ar.skill_refs.length ? ar.skill_refs.join(", ") : "none";
+          const findingsArr = Array.isArray(ar.findings) ? ar.findings : [];
+          const questionsArr = Array.isArray(ar.peer_questions) ? ar.peer_questions : [];
+          lines.push(`AI Report: risk=${ar.risk_level || "low"} | skills=${skillsTxt} | findings=${findingsArr.length} | questions=${questionsArr.length}`);
+          if (ar.summary) {
+            lines.push(`AI Summary: ${ar.summary}`);
+          }
+          if (findingsArr.length) {
+            const fTxt = findingsArr
+              .slice(0, 3)
+              .map((f) => `[${f.severity || "info"}] ${f.category || "item"}: ${f.indicator || f.detail || ""}`)
+              .join("; ");
+            lines.push(`Findings: ${fTxt}`);
+          }
+          if (questionsArr.length) {
+            lines.push(`Peer Questions: ${questionsArr.slice(0, 2).join(" | ")}`);
+          }
+        }
+        if (n.host_ai_advisory && typeof n.host_ai_advisory === "object") {
+          const adv = n.host_ai_advisory;
+          const corrPeers = Array.isArray(adv.correlated_peers) && adv.correlated_peers.length ? adv.correlated_peers.join(", ") : "";
+          const c2Part = adv.recommended_c2_action ? ` | C2=${adv.recommended_c2_action}` : "";
+          const corrPart = corrPeers ? ` | Correlated=${corrPeers}` : "";
+          lines.push(`Host Advisory: verdict=${adv.verdict || "benign"}${c2Part}${corrPart}`);
+          if (adv.summary) {
+            lines.push(`Advisory Summary: ${adv.summary}`);
+          }
+        }
+        if (n.last_clam_result && typeof n.last_clam_result === "object") {
+          const cr = n.last_clam_result;
+          const crInfected = Array.isArray(cr.infected) ? cr.infected.length : (cr.infected_count ?? cr.infected ?? 0);
+          const crQuar = Array.isArray(cr.quarantined) ? cr.quarantined.length : (cr.quarantined_count ?? cr.quarantined ?? 0);
+          lines.push(`Last ClamAV: ${cr.status || "unknown"} (infected=${crInfected}, quarantined=${crQuar})`);
+        }
         for (const ln of lines) {
           const p = document.createElement("div");
           p.style.cssText = "font-size:0.78rem; opacity:0.88; word-break:break-word;";
