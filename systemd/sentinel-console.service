@@ -7,18 +7,14 @@ Type=simple
 ExecStart=/usr/bin/python3 -m sentinel_console --host 127.0.0.1 --port 8787
 WorkingDirectory=%h/sentinel-console
 Environment=PYTHONUNBUFFERED=1
+UMask=0077
 Restart=on-failure
 RestartSec=3
-PrivateTmp=true
-ProtectSystem=strict
-ReadWritePaths=%h/.local/state/sentinel-console %h/.config/sentinel-console %t
-RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
-RestrictNamespaces=true
-RestrictRealtime=true
-LockPersonality=true
-SystemCallArchitectures=native
-SystemCallFilter=@system-service
-SystemCallErrorNumber=EPERM
+# NOTE: Do NOT enable ProtectSystem/PrivateTmp/SystemCallFilter/Restrict* on
+# this systemd --user unit: the Linux kernel requires PR_SET_NO_NEW_PRIVS=1 for
+# unprivileged seccomp/mount sandboxing, which breaks setuid-root `pkexec`
+# invoked by allowlisted HUD Command Deck buttons ("pkexec must be setuid root").
+NoNewPrivileges=false
 
 [Install]
 WantedBy=default.target
