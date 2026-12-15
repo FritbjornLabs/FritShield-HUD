@@ -13,6 +13,9 @@ ALLOWED_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
 DEFAULT_SERVICES = [
     "sentinel-healer.service",
+    "fritnet-host-hive.service",
+    "fritnet-client-ai.service",
+    "fritshield-updater.service",
     "auditd.service",
     "clamav-daemon.service",
     "clamav-freshclam.service",

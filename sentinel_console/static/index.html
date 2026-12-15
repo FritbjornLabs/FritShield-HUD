@@ -145,7 +145,7 @@
         <input id="hive-pair-code" type="text" placeholder="Pairing Key (e.g. FRIT-XXXX-XXXX-XXXX)" aria-label="Pairing Key" style="flex:1 1 220px; min-width:180px; padding:0.4rem 0.6rem; border-radius:6px; border:1px solid rgba(148,163,184,0.3); background:rgba(15,23,42,0.8); color:inherit; font-family:monospace;">
         <input id="hive-pair-host" type="text" placeholder="Host IP/URL (auto-discover if blank)" aria-label="Host IP or URL" style="flex:1 1 200px; min-width:160px; padding:0.4rem 0.6rem; border-radius:6px; border:1px solid rgba(148,163,184,0.3); background:rgba(15,23,42,0.8); color:inherit;">
         <button id="btn-hive-pair" class="btn btn-sm btn-primary" type="button">Pair &amp; Connect</button>
-        <button class="btn btn-sm hive-action-btn" data-action="hive-host-start" type="button">Start Host (+ Pair)</button>
+        <button class="btn btn-sm hive-action-btn" data-action="hive-host-start" type="button">Generate Host Pairing Key</button>
         <button class="btn btn-sm hive-action-btn" data-action="hive-configure-net" type="button">Open Hive Firewall</button>
         <button class="btn btn-sm hive-action-btn" data-action="hive-client-start" type="button">Start Client Sync</button>
       </div>
@@ -424,6 +424,26 @@
           </div>
           <span class="switch">
             <input id="monitor-opt-ollama" type="checkbox" checked>
+            <span class="switch-slider"></span>
+          </span>
+        </label>
+        <label class="toggle-row" for="monitor-opt-client_ai">
+          <div>
+            <div class="toggle-title">Workstation Edge Sentinel <code class="unit-code">fritnet-client-ai.service</code> <span id="unit-badge-client_ai" class="unit-state-tag">--</span></div>
+            <div class="toggle-sub">Workstation C2 &amp; telemetry daemon (only enabled on workstation nodes)</div>
+          </div>
+          <span class="switch">
+            <input id="monitor-opt-client_ai" type="checkbox">
+            <span class="switch-slider"></span>
+          </span>
+        </label>
+        <label class="toggle-row" for="monitor-opt-updater">
+          <div>
+            <div class="toggle-title">Suite Auto-Updater <code class="unit-code">fritshield-updater.service</code> <span id="unit-badge-updater" class="unit-state-tag">--</span></div>
+            <div class="toggle-sub">15-minute unattended pull-only suite auto-updater</div>
+          </div>
+          <span class="switch">
+            <input id="monitor-opt-updater" type="checkbox">
             <span class="switch-slider"></span>
           </span>
         </label>

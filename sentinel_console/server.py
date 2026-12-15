@@ -1060,6 +1060,8 @@ class ConsoleRuntime:
 
         unit_specs = (
             ("healer", "sentinel-healer.service", "system"),
+            ("client_ai", "fritnet-client-ai.service", "system"),
+            ("updater", "fritshield-updater.service", "system"),
             ("website", "website-sentinel.timer", "user"),
             ("ollama", "ollama.service", "system"),
             ("clamav", "clamav-daemon.service", "system"),
@@ -1111,7 +1113,7 @@ class ConsoleRuntime:
                 saved_paused = False
                 saved_units = []
 
-        core_units = ("sentinel-healer.service", "website-sentinel.timer", "ollama.service")
+        core_units = ("sentinel-healer.service", "fritnet-client-ai.service", "website-sentinel.timer", "ollama.service")
         core_known = [u for u in core_units if u in svc_map and (svc_map[u].get("load_state") != "not-found")]
         core_stopped = [u for u in core_known if u in stopped_units]
 
@@ -1148,12 +1150,21 @@ class ConsoleRuntime:
         website: bool | None = None,
         ollama: bool | None = None,
         clamav: bool | None = None,
+        client_ai: bool | None = None,
+        updater: bool | None = None,
         dry_run: bool = False,
     ) -> dict[str, Any]:
         if action not in ("pause", "resume"):
             raise ValueError("Field 'action' must be 'pause' or 'resume'.")
 
-        for name, val in (("healer", healer), ("website", website), ("ollama", ollama), ("clamav", clamav)):
+        for name, val in (
+            ("healer", healer),
+            ("website", website),
+            ("ollama", ollama),
+            ("clamav", clamav),
+            ("client_ai", client_ai),
+            ("updater", updater),
+        ):
             if val is not None and not isinstance(val, bool):
                 raise ValueError(f"Field '{name}' must be a boolean.")
 
@@ -1162,8 +1173,17 @@ class ConsoleRuntime:
             use_website = True if website is None else website
             use_ollama = True if ollama is None else ollama
             use_clamav = False if clamav is None else clamav
+            use_client_ai = False if client_ai is None else client_ai
+            use_updater = False if updater is None else updater
         else:
-            if healer is None and website is None and ollama is None and clamav is None:
+            if (
+                healer is None
+                and website is None
+                and ollama is None
+                and clamav is None
+                and client_ai is None
+                and updater is None
+            ):
                 state_now = self.get_monitoring_state()
                 target_set = set(state_now.get("paused_units") or []) | set(state_now.get("stopped_units") or [])
                 if not target_set:
@@ -1172,15 +1192,23 @@ class ConsoleRuntime:
                 use_website = "website-sentinel.timer" in target_set
                 use_ollama = "ollama.service" in target_set
                 use_clamav = "clamav-daemon.service" in target_set
+                use_client_ai = "fritnet-client-ai.service" in target_set
+                use_updater = "fritshield-updater.service" in target_set
             else:
                 use_healer = bool(healer)
                 use_website = bool(website)
                 use_ollama = bool(ollama)
                 use_clamav = bool(clamav)
+                use_client_ai = bool(client_ai)
+                use_updater = bool(updater)
 
         system_units: list[str] = []
         if use_healer:
             system_units.append("sentinel-healer.service")
+        if use_client_ai:
+            system_units.append("fritnet-client-ai.service")
+        if use_updater:
+            system_units.append("fritshield-updater.service")
         if use_ollama:
             system_units.append("ollama.service")
         if use_clamav:
@@ -1826,31 +1854,6 @@ def make_handler(runtime: ConsoleRuntime) -> type[BaseHTTPRequestHandler]:
                 self._send_json(HTTPStatus.OK, runtime.get_knowledge_loop_state())
                 return
 
-            if path == "/api/v1/hive/discover":
-                if not self._check_actions_rate_limit():
-                    return
-                port = int(body_data.get("port", 8790))
-                candidate = str(body_data.get("candidate") or "")
-                self._send_json(HTTPStatus.OK, runtime.discover_hive_host(port=port, candidate=candidate))
-                return
-
-            if path == "/api/v1/hive/pair":
-                if not self._check_actions_rate_limit():
-                    return
-                try:
-                    res = runtime.pair_hive_workstation(
-                        pair_code=str(body_data.get("pair_code") or ""),
-                        host_url=str(body_data.get("host_url") or ""),
-                        node_id=str(body_data.get("node_id") or ""),
-                        port=int(body_data.get("port", 8790)),
-                    )
-                    self._send_json(HTTPStatus.OK, res)
-                except ValueError as exc:
-                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
-                except Exception as exc:
-                    self._send_json(HTTPStatus.BAD_GATEWAY, {"ok": False, "error": str(exc)})
-                return
-
             if path == "/api/v1/ai-advisor/cooldown":
                 self._send_json(HTTPStatus.OK, runtime.get_ai_cooldown_state())
                 return
@@ -2145,6 +2148,8 @@ def make_handler(runtime: ConsoleRuntime) -> type[BaseHTTPRequestHandler]:
                         website=body_data.get("website"),
                         ollama=body_data.get("ollama"),
                         clamav=body_data.get("clamav"),
+                        client_ai=body_data.get("client_ai"),
+                        updater=body_data.get("updater"),
                         dry_run=dry_run,
                     )
                 except ValueError as exc:
@@ -2175,6 +2180,15 @@ def make_handler(runtime: ConsoleRuntime) -> type[BaseHTTPRequestHandler]:
                 if not action_obj:
                     self._send_json(HTTPStatus.NOT_FOUND, {"error": f"Unknown action id: {action_id}"})
                     return
+                if not dry_run and action_obj.requires_capability is not None:
+                    from .actions import detect_installed_capabilities
+                    avail_caps = detect_installed_capabilities(runtime.actions.sentinel_stack_dir)
+                    if action_obj.requires_capability not in avail_caps:
+                        self._send_json(
+                            HTTPStatus.FORBIDDEN,
+                            {"error": f"Action '{action_id}' requires capability '{action_obj.requires_capability}', which is not installed on this node."},
+                        )
+                        return
                 if action_obj.confirm and not dry_run and body_data.get("confirmed") is not True:
                     self._send_json(
                         HTTPStatus.BAD_REQUEST,
