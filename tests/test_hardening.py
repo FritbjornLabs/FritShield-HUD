@@ -644,11 +644,48 @@ class TestEphemeralTokenAndRateLimiting(unittest.TestCase):
                     "usbguard",
                     "clamav",
                     "ssh_server",
+                    "host_hive",
                 },
             ):
                 host_ids = {a.id for a in reg.list_actions(include_unavailable=False)}
                 for aid in expected_new:
                     self.assertIn(aid, host_ids, f"Expected Host action {aid} to be auto-detected")
+                self.assertIn("hive-host-start", host_ids)
+
+            # Verify hive-host-start uses non-colliding `pair` IPC subcommand, not conflicting `host` daemon
+            hive_pair_action = reg.get_action("hive-host-start")
+            self.assertIsNotNone(hive_pair_action)
+            self.assertTrue(hive_pair_action.requires_root)
+            self.assertIn("pair --ttl 600 --start-if-inactive", hive_pair_action.command)
+            self.assertNotIn(" host ", hive_pair_action.command)
+
+            # Verify pause/resume CLI use pkexec (not sudo) and client_ai workstation actions exist
+            for aid in ("monitoring-pause-cli", "monitoring-resume-cli"):
+                act = reg.get_action(aid)
+                self.assertIsNotNone(act)
+                self.assertIn("pkexec ", act.command)
+                self.assertNotIn("sudo ", act.command)
+            for aid in ("client-ai-status", "client-ai-journal"):
+                act = reg.get_action(aid)
+                self.assertIsNotNone(act)
+                self.assertEqual(act.requires_capability, "client_ai")
+
+            # Verify monitoring state includes workstation client_ai and updater units
+            cfg = ConsoleConfig(
+                host="127.0.0.1",
+                port=18884,
+                state_dir=Path(td) / "state",
+                config_dir=Path(td) / "config",
+                token_socket_path=None,
+            )
+            server, runtime = create_server(cfg, enable_journal_watcher=False)
+            try:
+                mstate = runtime.get_monitoring_state(services=[])
+                self.assertIn("client_ai", mstate["units"])
+                self.assertIn("updater", mstate["units"])
+            finally:
+                runtime.stop()
+                server.server_close()
 
 
 if __name__ == "__main__":

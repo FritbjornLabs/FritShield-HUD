@@ -57,9 +57,12 @@ def detect_installed_capabilities(sentinel_stack_dir: Path) -> set[str]:
     if (
         Path("/etc/systemd/system/fritnet-host-hive.service").exists()
         or (home / ".config" / "systemd" / "user" / "fritnet-host-hive.service").exists()
-        or (home / ".config" / "fritshield-net" / "hive_tokens").is_dir()
+        or Path("/etc/sentinel-healer/hive_tokens").is_dir()
     ):
         caps.add("host_hive")
+
+    if Path("/etc/systemd/system/fritnet-client-ai.service").exists():
+        caps.add("client_ai")
 
     if (
         (sentinel_stack_dir / "fritnet_hive.py").is_file()
@@ -74,7 +77,7 @@ def detect_installed_capabilities(sentinel_stack_dir: Path) -> set[str]:
     if Path("/usr/local/bin/agent-hands").exists():
         caps.add("agent_hands")
 
-    if (sentinel_stack_dir / "scripts" / "train_gemma_from_gaps.py").is_file():
+    if "healer" in caps and (sentinel_stack_dir / "scripts" / "train_gemma_from_gaps.py").is_file():
         caps.add("sentinel_stack")
 
     if shutil.which("tailscale") is not None:
@@ -89,7 +92,7 @@ def detect_installed_capabilities(sentinel_stack_dir: Path) -> set[str]:
     if shutil.which("smbstatus") is not None:
         caps.add("samba")
 
-    if (sentinel_stack_dir / "scripts" / "post-install-check.sh").is_file():
+    if "healer" in caps and (sentinel_stack_dir / "scripts" / "post-install-check.sh").is_file():
         caps.add("post_install_check")
 
     if shutil.which("usbguard") is not None or Path("/usr/bin/usbguard").exists():
@@ -102,7 +105,10 @@ def detect_installed_capabilities(sentinel_stack_dir: Path) -> set[str]:
     ):
         caps.add("ssh_server")
 
-    if shutil.which("clamdscan") is not None or shutil.which("clamscan") is not None:
+    if shutil.which("clamdscan") is not None and (
+        "healer" in caps
+        or Path("/etc/systemd/system/multi-user.target.wants/clamav-daemon.service").exists()
+    ):
         caps.add("clamav")
 
     return caps
@@ -189,7 +195,7 @@ def default_actions(sentinel_stack_dir: Path, console_repo_dir: Path, local_cach
                 "else echo \"  [SKIP] dirty working tree in $r\"; fi; "
                 "done"
             ),
-            requires_root=False,
+            requires_root=True,
             confirm=True,
             cwd=sdir,
             badge="UPDATE",
@@ -281,9 +287,9 @@ def default_actions(sentinel_stack_dir: Path, console_repo_dir: Path, local_cach
             id="monitoring-pause-cli",
             label="Pause Monitoring (Terminal)",
             category="Operations",
-            description="Pause installed Sentinel / AI services in an interactive terminal (TTY fallback when desktop pkexec fails).",
+            description="Pause installed Sentinel / AI services via pkexec in an interactive terminal.",
             command=(
-                f"sudo /usr/bin/python3 {shlex.quote(cdir + '/bridge/sentinel_pause_ctl.py')} --action pause "
+                f"pkexec /usr/bin/python3 {shlex.quote(cdir + '/bridge/sentinel_pause_ctl.py')} --action pause "
                 f"--units sentinel-healer.service,fritnet-host-hive.service,fritnet-client-ai.service,fritshield-updater.service,ollama.service,clamav-daemon.service"
             ),
             requires_root=True,
@@ -294,9 +300,9 @@ def default_actions(sentinel_stack_dir: Path, console_repo_dir: Path, local_cach
             id="monitoring-resume-cli",
             label="Resume Monitoring (Terminal)",
             category="Operations",
-            description="Resume installed Sentinel / AI services in an interactive terminal (TTY fallback).",
+            description="Resume installed Sentinel / AI services via pkexec in an interactive terminal.",
             command=(
-                f"sudo /usr/bin/python3 {shlex.quote(cdir + '/bridge/sentinel_pause_ctl.py')} --action resume "
+                f"pkexec /usr/bin/python3 {shlex.quote(cdir + '/bridge/sentinel_pause_ctl.py')} --action resume "
                 f"--units sentinel-healer.service,fritnet-host-hive.service,fritnet-client-ai.service,fritshield-updater.service,ollama.service,clamav-daemon.service"
             ),
             requires_root=True,
@@ -478,18 +484,15 @@ def default_actions(sentinel_stack_dir: Path, console_repo_dir: Path, local_cach
         # Fritnet Two-Tier AI Hive
         ConsoleAction(
             id="hive-host-start",
-            label="Start Host Hive (+ Pair)",
+            label="Generate Host Pairing Key (+ Start)",
             category="Fritnet Hive",
-            description="Start Tier-2 Fritnet Host Hive on 0.0.0.0:8790 and generate a single-use pairing code.",
+            description="Ensure fritnet-host-hive.service is running on :8790 and enqueue a single-use pairing code via hive_commands.db.",
             command=(
-                f"mkdir -p ~/.config/fritshield-net/hive_tokens ~/.local/state/fritnet-hive && "
-                f"python3 {shlex.quote(sdir + '/fritnet_hive.py')} host "
-                f"--token-dir ~/.config/fritshield-net/hive_tokens "
-                f"--snapshot-path ~/.local/state/fritnet-hive/hive_snapshot.json "
-                f"--ledger-path ~/.local/state/fritnet-hive/hive_ledger.jsonl "
-                f"--pair --pair-ttl 600"
+                "HIVE_BIN=/opt/sentinel-healer/fritnet_hive.py; "
+                f"[ -f \"$HIVE_BIN\" ] || HIVE_BIN={shlex.quote(sdir + '/fritnet_hive.py')}; "
+                "pkexec /usr/bin/python3 \"$HIVE_BIN\" pair --ttl 600 --start-if-inactive"
             ),
-            requires_root=False,
+            requires_root=True,
             confirm=False,
             cwd=sdir,
             badge="HOST",
@@ -499,7 +502,7 @@ def default_actions(sentinel_stack_dir: Path, console_repo_dir: Path, local_cach
             id="hive-configure-net",
             label="Configure Hive Firewall",
             category="Fritnet Hive",
-            description="Open port 8790/tcp in UFW strictly for detected local LAN & Tailscale/WireGuard subnets.",
+            description="Open port 8790/tcp in UFW strictly for detected local LAN subnets.",
             command=f"python3 {shlex.quote(sdir + '/fritnet_hive.py')} configure-network --apply",
             requires_root=True,
             confirm=True,
@@ -511,7 +514,7 @@ def default_actions(sentinel_stack_dir: Path, console_repo_dir: Path, local_cach
             id="hive-discover",
             label="Discover Host Hive",
             category="Fritnet Hive",
-            description="Probe local LAN, mDNS, and Tailscale peers for an active Fritnet Host Hive.",
+            description="Probe local LAN for an active Fritnet Host Hive.",
             command=f"python3 {shlex.quote(sdir + '/fritnet_hive.py')} discover",
             requires_root=False,
             confirm=False,
@@ -535,16 +538,43 @@ def default_actions(sentinel_stack_dir: Path, console_repo_dir: Path, local_cach
             id="hive-client-pair",
             label="Pair Workstation (CLI)",
             category="Fritnet Hive",
-            description="Prompt for a single-use Host pairing key, save 0600 token, and start syncing.",
+            description="Prompt for a single-use Host pairing key, save 0600 node token + pinned Host pubkey, and restart client daemon.",
             command=(
                 "read -r -p 'Enter Host pairing key (e.g. FRIT-XXXX-XXXX-XXXX): ' pcode && "
-                f"[ -n \"$pcode\" ] && python3 {shlex.quote(sdir + '/fritnet_hive.py')} client --pair \"$pcode\" || echo 'Cancelled.'"
+                "if [ -z \"$pcode\" ]; then echo 'Cancelled.'; "
+                "elif [ -f /etc/systemd/system/fritnet-client-ai.service ]; then "
+                "pkexec /usr/bin/python3 /opt/sentinel-healer/fritnet_hive.py client --once --pair \"$pcode\" "
+                "--token-path /var/lib/fritshield/node.token --host-pubkey /etc/fritshield/host_pubkey.ed25519 && "
+                "pkexec /usr/bin/systemctl restart fritnet-client-ai.service; "
+                f"else python3 {shlex.quote(sdir + '/fritnet_hive.py')} client --once --pair \"$pcode\"; fi"
             ),
-            requires_root=False,
+            requires_root=True,
             confirm=False,
             cwd=sdir,
             badge="PAIR",
             requires_capability="client_hive",
+        ),
+        ConsoleAction(
+            id="client-ai-status",
+            label="Workstation Agent Status",
+            category="Diagnostics",
+            description="Show live systemd status for fritnet-client-ai.service and fritshield-updater.service.",
+            command="systemctl status fritnet-client-ai.service fritshield-updater.service --no-pager",
+            requires_root=False,
+            confirm=False,
+            badge="CLIENT",
+            requires_capability="client_ai",
+        ),
+        ConsoleAction(
+            id="client-ai-journal",
+            label="Tail Workstation Agent Logs",
+            category="Diagnostics",
+            description="Stream live fritnet-client-ai.service logs in an interactive terminal.",
+            command="journalctl -u fritnet-client-ai.service -f -n 80",
+            requires_root=False,
+            confirm=False,
+            badge="LOGS",
+            requires_capability="client_ai",
         ),
         ConsoleAction(
             id="hive-push-update",

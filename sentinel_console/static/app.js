@@ -1764,6 +1764,8 @@
     const mode = state.monitorModalMode;
     const payload = {
       healer: Boolean(document.getElementById("monitor-opt-healer")?.checked),
+      client_ai: Boolean(document.getElementById("monitor-opt-client_ai")?.checked),
+      updater: Boolean(document.getElementById("monitor-opt-updater")?.checked),
       website: Boolean(document.getElementById("monitor-opt-website")?.checked),
       ollama: Boolean(document.getElementById("monitor-opt-ollama")?.checked),
       clamav: Boolean(document.getElementById("monitor-opt-clamav")?.checked),
@@ -1788,7 +1790,7 @@
 
     const units = m.units || {};
     const hasUnitMap = Object.keys(units).length > 0;
-    ["healer", "website", "ollama", "clamav"].forEach((k) => {
+    ["healer", "client_ai", "updater", "website", "ollama", "clamav"].forEach((k) => {
       const badge = document.getElementById(`unit-badge-${k}`);
       const cb = document.getElementById(`monitor-opt-${k}`);
       const row = cb ? cb.closest(".toggle-row") : null;
@@ -2063,16 +2065,18 @@
     document.getElementById("monitor-cancel-btn")?.addEventListener("click", () => document.getElementById("monitor-modal").classList.add("hidden"));
     document.getElementById("monitor-tab-pause")?.addEventListener("click", () => openMonitorModal("pause"));
     document.getElementById("monitor-tab-resume")?.addEventListener("click", () => openMonitorModal("resume"));
-    ["monitor-opt-healer", "monitor-opt-website", "monitor-opt-ollama", "monitor-opt-clamav"].forEach((id) => {
+    ["monitor-opt-healer", "monitor-opt-client_ai", "monitor-opt-updater", "monitor-opt-website", "monitor-opt-ollama", "monitor-opt-clamav"].forEach((id) => {
       document.getElementById(id)?.addEventListener("change", refreshMonitorPreview);
     });
     document.getElementById("monitor-apply-btn")?.addEventListener("click", async () => {
       try {
         await apiPost(`/api/v1/monitoring/${state.monitorModalMode}`, {
-          healer: Boolean(document.getElementById("monitor-opt-healer").checked),
-          website: Boolean(document.getElementById("monitor-opt-website").checked),
-          ollama: Boolean(document.getElementById("monitor-opt-ollama").checked),
-          clamav: Boolean(document.getElementById("monitor-opt-clamav").checked),
+          healer: Boolean(document.getElementById("monitor-opt-healer")?.checked),
+          client_ai: Boolean(document.getElementById("monitor-opt-client_ai")?.checked),
+          updater: Boolean(document.getElementById("monitor-opt-updater")?.checked),
+          website: Boolean(document.getElementById("monitor-opt-website")?.checked),
+          ollama: Boolean(document.getElementById("monitor-opt-ollama")?.checked),
+          clamav: Boolean(document.getElementById("monitor-opt-clamav")?.checked),
         });
         document.getElementById("monitor-modal").classList.add("hidden");
         toast(`Sentinel monitoring ${state.monitorModalMode === "pause" ? "paused" : "resumed"}.`);
@@ -2119,9 +2123,14 @@
     if (btnHiveDiscover) btnHiveDiscover.addEventListener("click", () => runHiveDiscover());
     const btnHivePair = document.getElementById("btn-hive-pair");
     if (btnHivePair) btnHivePair.addEventListener("click", () => runHivePair());
+    const availableActionIds = new Set((state.actions || []).map((a) => a.id));
     document.querySelectorAll(".hive-action-btn").forEach((btn) => {
+      const aid = btn.getAttribute("data-action");
+      if (aid && !availableActionIds.has(aid)) {
+        btn.style.display = "none";
+        return;
+      }
       btn.addEventListener("click", () => {
-        const aid = btn.getAttribute("data-action");
         if (aid) triggerActionById(aid);
       });
     });
