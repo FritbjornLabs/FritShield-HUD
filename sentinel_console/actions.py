@@ -92,9 +92,6 @@ def detect_installed_capabilities(sentinel_stack_dir: Path) -> set[str]:
     if (sentinel_stack_dir / "scripts" / "post-install-check.sh").is_file():
         caps.add("post_install_check")
 
-    if (home / "scripts" / "sync-all-repos.py").is_file():
-        caps.add("repo_mirrors")
-
     if shutil.which("usbguard") is not None or Path("/usr/bin/usbguard").exists():
         caps.add("usbguard")
 
@@ -107,9 +104,6 @@ def detect_installed_capabilities(sentinel_stack_dir: Path) -> set[str]:
 
     if shutil.which("clamdscan") is not None or shutil.which("clamscan") is not None:
         caps.add("clamav")
-
-    if "healer" in caps and (sentinel_stack_dir / "scripts" / "release.sh").is_file():
-        caps.add("host_release")
 
     return caps
 
@@ -159,25 +153,13 @@ def default_actions(sentinel_stack_dir: Path, console_repo_dir: Path, local_cach
             id="post-install-check",
             label="Post-Install Doctor (Check)",
             category="Diagnostics",
-            description="Run read-only Host post-install checks (HUD pkexec, IPv6/DNS, .git ownership, Hive, UFW, SSH, USBGuard, ClamAV, sync).",
+            description="Run read-only Host post-install checks (HUD pkexec, IPv6/DNS, .git ownership, Hive, UFW, SSH, USBGuard, ClamAV).",
             command=f"{shlex.quote(sdir + '/scripts/post-install-check.sh')} --check",
             requires_root=False,
             confirm=False,
             cwd=sdir,
             badge="DOCTOR",
             requires_capability="post_install_check",
-        ),
-        ConsoleAction(
-            id="sync-status",
-            label="3-Layer Sync Status",
-            category="Diagnostics",
-            description="Verify Repo == Live System == fritbjornlabs.com mirror parity (no password).",
-            command=f"{shlex.quote(sdir + '/scripts/sync-status.sh')}",
-            requires_root=False,
-            confirm=False,
-            cwd=sdir,
-            badge="SYNC",
-            requires_capability="sentinel_stack",
         ),
         ConsoleAction(
             id="usbguard-devices",
@@ -421,7 +403,7 @@ def default_actions(sentinel_stack_dir: Path, console_repo_dir: Path, local_cach
             label="Run Sentinel Test Suite",
             category="Governance",
             description="Execute Sentinel Stack's automated unit & integration test suite.",
-            command=f"{shlex.quote(sdir + '/scripts/release.sh')} --test-only",
+            command=f"PY={shlex.quote(sdir + '/website-sentinel-agent/venv/bin/python')}; [ -x \"$PY\" ] || PY=/usr/bin/python3; \"$PY\" -m unittest discover -s {shlex.quote(sdir + '/tests')} -p 'test_*.py'",
             requires_root=False,
             confirm=False,
             cwd=sdir,
@@ -439,40 +421,6 @@ def default_actions(sentinel_stack_dir: Path, console_repo_dir: Path, local_cach
             cwd=sdir,
             badge="AUTOFIX",
             requires_capability="post_install_check",
-        ),
-        ConsoleAction(
-            id="release-deploy-mirror",
-            label="Release: Deploy & Mirror",
-            category="Governance",
-            description="Run full Sentinel Stack release pipeline (test -> pkexec install -> SFTP mirror -> verify ALL IN SYNC).",
-            command=f"{shlex.quote(sdir + '/scripts/release.sh')}",
-            requires_root=True,
-            confirm=True,
-            cwd=sdir,
-            badge="RELEASE",
-            requires_capability="host_release",
-        ),
-        ConsoleAction(
-            id="repo-mirrors-status",
-            label="All Repos Mirror Status",
-            category="Governance",
-            description="Check 3-way Git parity across Local Clones, Local Bare Mirrors, fritbjornlabs.com, and GitHub.",
-            command='"$HOME/scripts/sync-all-repos.py" --status',
-            requires_root=False,
-            confirm=False,
-            badge="MIRRORS",
-            requires_capability="repo_mirrors",
-        ),
-        ConsoleAction(
-            id="repo-mirrors-sync",
-            label="Sync All 3-Way Git Mirrors",
-            category="Governance",
-            description="Synchronize drifted repositories across Local Bare Mirrors, fritbjornlabs.com SFTP, and GitHub.",
-            command='"$HOME/scripts/sync-all-repos.py" --sync',
-            requires_root=False,
-            confirm=True,
-            badge="SYNC-ALL",
-            requires_capability="repo_mirrors",
         ),
         ConsoleAction(
             id="escalate-advice",

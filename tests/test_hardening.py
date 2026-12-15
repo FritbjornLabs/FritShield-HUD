@@ -593,13 +593,15 @@ class TestEphemeralTokenAndRateLimiting(unittest.TestCase):
         expected_new = (
             "post-install-check",
             "post-install-fix",
+            "usbguard-devices",
+            "clamav-quick-scan",
+            "net-ssh-status",
+        )
+        forbidden_maintainer_push_ids = (
             "sync-status",
             "release-deploy-mirror",
             "repo-mirrors-status",
             "repo-mirrors-sync",
-            "usbguard-devices",
-            "clamav-quick-scan",
-            "net-ssh-status",
         )
         with tempfile.TemporaryDirectory() as td:
             reg = ActionRegistry(
@@ -608,9 +610,20 @@ class TestEphemeralTokenAndRateLimiting(unittest.TestCase):
                 local_cache_path=Path(td) / "bridge.json",
                 custom_actions_path=Path(td) / "actions.json",
             )
-            all_ids = {a.id for a in reg.list_actions(include_unavailable=True)}
+            all_actions = reg.list_actions(include_unavailable=True)
+            all_ids = {a.id for a in all_actions}
             for aid in expected_new:
                 self.assertIn(aid, all_ids)
+            # Project security boundary: internal maintainer push/mirror/release actions
+            # must NEVER be exposed in the end-user HUD (end users are pull-only).
+            for forbidden in forbidden_maintainer_push_ids:
+                self.assertNotIn(forbidden, all_ids, f"Maintainer push/sync action {forbidden} must not exist in HUD")
+            for a in all_actions:
+                self.assertNotIn("sync-all-repos.py", a.command)
+                self.assertNotIn("mirror_sftp.py", a.command)
+                self.assertNotIn("release.sh", a.command)
+                self.assertNotIn("sync-status.sh", a.command)
+                self.assertNotIn("git push", a.command)
 
             # Simulated workstation with only client_hive + ollama -> none of the Host-only actions appear
             with mock.patch(
@@ -621,15 +634,13 @@ class TestEphemeralTokenAndRateLimiting(unittest.TestCase):
                 for aid in expected_new:
                     self.assertNotIn(aid, ws_ids, f"Host-only action {aid} leaked on workstation")
 
-            # Simulated full Host -> all new Host admin actions appear automatically
+            # Simulated full Host -> all new Host operator actions appear automatically
             with mock.patch(
                 "sentinel_console.actions.detect_installed_capabilities",
                 return_value={
                     "healer",
                     "sentinel_stack",
                     "post_install_check",
-                    "host_release",
-                    "repo_mirrors",
                     "usbguard",
                     "clamav",
                     "ssh_server",
