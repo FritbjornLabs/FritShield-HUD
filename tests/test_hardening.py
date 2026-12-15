@@ -586,6 +586,59 @@ class TestEphemeralTokenAndRateLimiting(unittest.TestCase):
                 runtime.stop()
                 server.server_close()
 
+    def test_host_admin_actions_and_workstation_capability_gating(self) -> None:
+        from unittest import mock
+        from sentinel_console.actions import ActionRegistry
+
+        expected_new = (
+            "post-install-check",
+            "post-install-fix",
+            "sync-status",
+            "release-deploy-mirror",
+            "repo-mirrors-status",
+            "repo-mirrors-sync",
+            "usbguard-devices",
+            "clamav-quick-scan",
+            "net-ssh-status",
+        )
+        with tempfile.TemporaryDirectory() as td:
+            reg = ActionRegistry(
+                sentinel_stack_dir=REPO_ROOT,
+                console_repo_dir=REPO_ROOT,
+                local_cache_path=Path(td) / "bridge.json",
+                custom_actions_path=Path(td) / "actions.json",
+            )
+            all_ids = {a.id for a in reg.list_actions(include_unavailable=True)}
+            for aid in expected_new:
+                self.assertIn(aid, all_ids)
+
+            # Simulated workstation with only client_hive + ollama -> none of the Host-only actions appear
+            with mock.patch(
+                "sentinel_console.actions.detect_installed_capabilities",
+                return_value={"client_hive", "ollama"},
+            ):
+                ws_ids = {a.id for a in reg.list_actions(include_unavailable=False)}
+                for aid in expected_new:
+                    self.assertNotIn(aid, ws_ids, f"Host-only action {aid} leaked on workstation")
+
+            # Simulated full Host -> all new Host admin actions appear automatically
+            with mock.patch(
+                "sentinel_console.actions.detect_installed_capabilities",
+                return_value={
+                    "healer",
+                    "sentinel_stack",
+                    "post_install_check",
+                    "host_release",
+                    "repo_mirrors",
+                    "usbguard",
+                    "clamav",
+                    "ssh_server",
+                },
+            ):
+                host_ids = {a.id for a in reg.list_actions(include_unavailable=False)}
+                for aid in expected_new:
+                    self.assertIn(aid, host_ids, f"Expected Host action {aid} to be auto-detected")
+
 
 if __name__ == "__main__":
     unittest.main()

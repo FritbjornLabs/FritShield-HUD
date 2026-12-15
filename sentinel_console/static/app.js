@@ -1787,12 +1787,13 @@
     applyBtn.className = `ctrl-btn ${state.monitorModalMode === "pause" ? "btn-pause-action" : "btn-resume"}`;
 
     const units = m.units || {};
+    const hasUnitMap = Object.keys(units).length > 0;
     ["healer", "website", "ollama", "clamav"].forEach((k) => {
       const badge = document.getElementById(`unit-badge-${k}`);
       const cb = document.getElementById(`monitor-opt-${k}`);
       const row = cb ? cb.closest(".toggle-row") : null;
       const u = units[k];
-      const installed = u ? u.installed !== false : true;
+      const installed = u ? u.installed !== false : !hasUnitMap;
       if (cb) {
         cb.disabled = !installed;
         if (!installed) {
