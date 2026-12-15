@@ -543,9 +543,12 @@ def default_actions(sentinel_stack_dir: Path, console_repo_dir: Path, local_cach
                 "read -r -p 'Enter Host pairing key (e.g. FRIT-XXXX-XXXX-XXXX): ' pcode && "
                 "if [ -z \"$pcode\" ]; then echo 'Cancelled.'; "
                 "elif [ -f /etc/systemd/system/fritnet-client-ai.service ]; then "
-                "pkexec /usr/bin/python3 /opt/sentinel-healer/fritnet_hive.py client --once --pair \"$pcode\" "
+                "pkexec /bin/sh -c '"
+                "/usr/bin/python3 /opt/sentinel-healer/fritnet_hive.py client --once --pair \"$1\" "
                 "--token-path /var/lib/fritshield/node.token --host-pubkey /etc/fritshield/host_pubkey.ed25519 && "
-                "pkexec /usr/bin/systemctl restart fritnet-client-ai.service; "
+                "chown -R fritshield:fritshield /var/lib/fritshield && "
+                "(systemctl reset-failed fritnet-client-ai.service >/dev/null 2>&1 || true) && "
+                "systemctl restart fritnet-client-ai.service' _ \"$pcode\"; "
                 f"else python3 {shlex.quote(sdir + '/fritnet_hive.py')} client --once --pair \"$pcode\"; fi"
             ),
             requires_root=True,

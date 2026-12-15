@@ -670,6 +670,14 @@ class TestEphemeralTokenAndRateLimiting(unittest.TestCase):
                 self.assertIsNotNone(act)
                 self.assertEqual(act.requires_capability, "client_ai")
 
+            # Verify hive-client-pair uses single pkexec prompt, repairs fritshield ownership, and resets failed unit
+            client_pair_act = reg.get_action("hive-client-pair")
+            self.assertIsNotNone(client_pair_act)
+            self.assertEqual(client_pair_act.command.count("pkexec "), 1)
+            self.assertIn("chown -R fritshield:fritshield /var/lib/fritshield", client_pair_act.command)
+            self.assertIn("systemctl reset-failed fritnet-client-ai.service", client_pair_act.command)
+            self.assertIn("systemctl restart fritnet-client-ai.service", client_pair_act.command)
+
             # Verify monitoring state includes workstation client_ai and updater units
             cfg = ConsoleConfig(
                 host="127.0.0.1",
