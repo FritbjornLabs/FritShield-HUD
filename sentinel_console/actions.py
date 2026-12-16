@@ -111,6 +111,14 @@ def detect_installed_capabilities(sentinel_stack_dir: Path) -> set[str]:
     ):
         caps.add("clamav")
 
+    if (
+        (home / ".local" / "bin" / "fritshield-unity-hud").exists()
+        or (home / ".config" / "systemd" / "user" / "fritshield-unity-hud.service").exists()
+        or (home / "fritshield-unity" / "fritshield_unity" / "hud_server.py").is_file()
+        or Path("/usr/bin/fritshield-unity-hud").exists()
+    ):
+        caps.add("unity_hud")
+
     return caps
 
 
@@ -758,6 +766,29 @@ def default_actions(sentinel_stack_dir: Path, console_repo_dir: Path, local_cach
             confirm=False,
             badge="SSH",
             requires_capability="ssh_server",
+        ),
+        ConsoleAction(
+            id="unity-hud-open",
+            label="Launch FritShield Unity HUD",
+            category="Unity HUD",
+            description="Open the co-installed FritShield Unity Program-Aware CLI & Composable GenUI HUD (http://127.0.0.1:8797/).",
+            command="if [ -x \"$HOME/.local/bin/fritshield-unity-ui\" ]; then \"$HOME/.local/bin/fritshield-unity-ui\"; else xdg-open http://127.0.0.1:8797/; fi",
+            requires_root=False,
+            confirm=False,
+            keep_open=False,
+            badge="UNITY",
+            requires_capability="unity_hud",
+        ),
+        ConsoleAction(
+            id="unity-hud-status",
+            label="FritShield Unity HUD Status",
+            category="Unity HUD",
+            description="Check fritshield-unity-hud.service status and local loopback health endpoint.",
+            command="systemctl --user status fritshield-unity-hud.service --no-pager || true; echo ''; curl -fsS http://127.0.0.1:8797/api/v1/health || echo 'Unity HUD not running'",
+            requires_root=False,
+            confirm=False,
+            badge="UNITY",
+            requires_capability="unity_hud",
         ),
     ]
 

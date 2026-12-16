@@ -1064,6 +1064,32 @@ class TestGenerativeUIHUD(unittest.TestCase):
                 server.server_close()
                 runtime.stop()
 
+    def test_unity_hud_capability_and_actions_gating(self) -> None:
+        from unittest import mock
+        from sentinel_console.actions import default_actions, detect_installed_capabilities
+
+        with tempfile.TemporaryDirectory() as td:
+            fake_home = Path(td)
+            stack_dir = fake_home / "sentinel-stack"
+            stack_dir.mkdir()
+            with mock.patch("sentinel_console.actions.Path.home", return_value=fake_home), \
+                 mock.patch("sentinel_console.actions.Path.exists", autospec=True, side_effect=lambda p: False if str(p) == "/usr/bin/fritshield-unity-hud" else os.path.exists(p)):
+                caps_before = detect_installed_capabilities(stack_dir)
+                self.assertNotIn("unity_hud", caps_before)
+
+                (fake_home / ".local" / "bin").mkdir(parents=True)
+                (fake_home / ".local" / "bin" / "fritshield-unity-hud").write_text("#!/bin/sh\n", encoding="utf-8")
+                caps_after = detect_installed_capabilities(stack_dir)
+                self.assertIn("unity_hud", caps_after)
+
+            actions = default_actions(stack_dir, fake_home / "sentinel-console", fake_home / "cache.json")
+            unity_actions = {a.id: a for a in actions if a.requires_capability == "unity_hud"}
+            self.assertIn("unity-hud-open", unity_actions)
+            self.assertIn("unity-hud-status", unity_actions)
+            for act in unity_actions.values():
+                self.assertFalse(act.requires_root)
+                self.assertNotIn("git push", act.command)
+
 
 if __name__ == "__main__":
     unittest.main()
