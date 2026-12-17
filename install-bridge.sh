@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # install-bridge.sh — Optional root installer for Sentinel Console's read-only telemetry bridge.
-# Makes ZERO modifications to sentinel-stack; only installs a read-only 30s systemd timer
+# Makes ZERO modifications to sentinel-stack; only installs a read-only 120s systemd timer
 # that snapshots `sentinel-healer status --json`, `advice --json`, and `verify-ledger --json`
 # into /run/sentinel-console-bridge/snapshot.json.
 set -euo pipefail
