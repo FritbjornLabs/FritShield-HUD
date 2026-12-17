@@ -1,10 +1,10 @@
 [Unit]
-Description=Refresh Sentinel Console Read-Only Telemetry Bridge every 30s
+Description=Refresh Sentinel Console Read-Only Telemetry Bridge every 120s
 
 [Timer]
 OnBootSec=15s
-OnUnitActiveSec=30s
-AccuracySec=5s
+OnUnitActiveSec=120s
+AccuracySec=10s
 Unit=sentinel-console-bridge.service
 
 [Install]
