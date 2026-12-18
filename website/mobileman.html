@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>FritShield MobileMan Companion — Decentralized Hive Mobile App</title>
+    <link rel="stylesheet" href="styles.css">
+    <link rel="icon" type="image/svg+xml" href="icons/fritshield-unity.svg">
+</head>
+<body>
+    <header class="topbar" style="background: rgba(3, 7, 18, 0.95); border-bottom: 1px solid #1e293b; padding: 1rem 2rem; display: flex; align-items: center; justify-content: space-between; position: sticky; top: 0; z-index: 100;">
+        <div class="brand" style="display: flex; align-items: center; gap: 12px;">
+            <div class="dot" style="width: 10px; height: 10px; background: #34d399; border-radius: 50%; box-shadow: 0 0 10px #34d399;"></div>
+            <div>
+                <h1 style="font-size: 1.15rem; font-weight: bold; color: #34d399; margin: 0;">FritShield MobileMan <span class="pill pill-emerald">PWA COMPANION</span></h1>
+                <div class="sub" style="font-size: 0.75rem; color: #94a3b8;">Decentralized Hive Mobile App &bull; Ed25519 SSH Key Identity &bull; Zero Lab Info</div>
+            </div>
+        </div>
+        <div class="top-controls" style="display: flex; gap: 12px; align-items: center;">
+            <a href="fritshield-hud.html" class="btn btn-ghost btn-sm" style="color: #94a3b8; text-decoration: none; font-size: 0.85rem;">&larr; Back to Suite Home</a>
+            <a href="../FritShield-MobileMan/" target="_blank" class="btn btn-emerald btn-sm" style="background: #059669; color: #fff; padding: 0.4rem 0.9rem; border-radius: 6px; text-decoration: none; font-weight: 600; font-size: 0.85rem;">Launch App &rarr;</a>
+        </div>
+    </header>
+
+    <main style="max-width: 900px; margin: 2rem auto; padding: 0 1.5rem; color: #f3f4f6; font-family: ui-sans-serif, system-ui, sans-serif;">
+        <section style="background: #0f172a; border: 1px solid #1e293b; border-radius: 12px; padding: 2.5rem; margin-bottom: 2rem; box-shadow: 0 20px 25px -5px rgba(0,0,0,0.5);">
+            <div style="display: inline-block; padding: 0.25rem 0.75rem; background: rgba(52, 211, 153, 0.1); color: #34d399; border: 1px solid rgba(52, 211, 153, 0.3); border-radius: 20px; font-size: 0.75rem; font-family: monospace; margin-bottom: 1rem;">
+                STANDALONE PWA &bull; ZERO LAB INFO &bull; OFFLINE CAPABLE
+            </div>
+            <h2 style="font-size: 2rem; font-weight: 800; color: #fff; margin-bottom: 1rem; line-height: 1.2;">
+                FritShield-MobileMan Companion
+            </h2>
+            <p style="font-size: 1.05rem; color: #94a3b8; line-height: 1.6; margin-bottom: 1.5rem;">
+                FritShield-MobileMan is a secure TypeScript Progressive Web App (PWA) designed for mobile devices, tablets, and operator laptops on the local network. It allows users to connect directly to the FritShield Host Hub and individual workstations to receive real-time telemetry reporting, kernel EDR alerts, and mesh hive updates.
+            </p>
+            <div style="display: flex; gap: 1rem; flex-wrap: wrap;">
+                <a href="../FritShield-MobileMan/" target="_blank" class="btn btn-emerald" style="background: #10b981; color: #000; font-weight: 700; padding: 0.75rem 1.5rem; border-radius: 8px; text-decoration: none; font-size: 0.95rem; box-shadow: 0 4px 14px rgba(16, 185, 129, 0.4);">
+                    Open Working Web App &rarr;
+                </a>
+                <a href="https://github.com/FritbjornLabs/FritShield-MobileMan" target="_blank" class="btn btn-ghost" style="background: #1e293b; color: #e2e8f0; font-weight: 600; padding: 0.75rem 1.5rem; border-radius: 8px; text-decoration: none; font-size: 0.95rem; border: 1px solid #334155;">
+                    GitHub Repository
+                </a>
+            </div>
+        </section>
+
+        <section style="display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 1.5rem; margin-bottom: 2.5rem;">
+            <div style="background: #0f172a; border: 1px solid #1e293b; border-radius: 12px; padding: 1.5rem;">
+                <div style="color: #34d399; font-weight: 700; font-size: 0.9rem; margin-bottom: 0.5rem; font-family: monospace;">01 / 1-Click PWA Install</div>
+                <h3 style="font-size: 1.1rem; font-weight: 700; color: #fff; margin-bottom: 0.5rem;">Standalone App Install</h3>
+                <p style="font-size: 0.85rem; color: #94a3b8; line-height: 1.5;">
+                    Install directly from any Chrome, Safari, or Edge browser with a single tap. Runs full-screen as a standalone native app with zero browser chrome.
+                </p>
+            </div>
+            <div style="background: #0f172a; border: 1px solid #1e293b; border-radius: 12px; padding: 1.5rem;">
+                <div style="color: #34d399; font-weight: 700; font-size: 0.9rem; margin-bottom: 0.5rem; font-family: monospace;">02 / Cryptographic Security</div>
+                <h3 style="font-size: 1.1rem; font-weight: 700; color: #fff; margin-bottom: 0.5rem;">Ed25519 SSH Pairing</h3>
+                <p style="font-size: 0.85rem; color: #94a3b8; line-height: 1.5;">
+                    Securely pair with the Host Hive using one-time verification codes and local Ed25519 keypair identity pinning stored safely in browser IndexedDB.
+                </p>
+            </div>
+            <div style="background: #0f172a; border: 1px solid #1e293b; border-radius: 12px; padding: 1.5rem;">
+                <div style="color: #34d399; font-weight: 700; font-size: 0.9rem; margin-bottom: 0.5rem; font-family: monospace;">03 / Zero Lab Footprint</div>
+                <h3 style="font-size: 1.1rem; font-weight: 700; color: #fff; margin-bottom: 0.5rem;">Zero Personal Data</h3>
+                <p style="font-size: 0.85rem; color: #94a3b8; line-height: 1.5;">
+                    Contains zero personal or lab-specific information in the codebase. Fully generalized and decoupled for independent open-source distribution.
+                </p>
+            </div>
+        </section>
+    </main>
+
+    <footer style="text-align: center; padding: 2rem; color: #64748b; font-size: 0.8rem; border-top: 1px solid #1e293b;">
+        <p>&copy; 2026 Fritbjörn Labs / MindHive Systems. Licensed under the Apache License, Version 2.0.</p>
+    </footer>
+</body>
+</html>
