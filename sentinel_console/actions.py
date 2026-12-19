@@ -61,6 +61,12 @@ def detect_installed_capabilities(sentinel_stack_dir: Path) -> set[str]:
     ):
         caps.add("host_hive")
 
+    if "host_hive" in caps and (
+        (sentinel_stack_dir / "mobileman" / "index.html").is_file()
+        or Path("/opt/sentinel-healer/mobileman/index.html").is_file()
+    ):
+        caps.add("mobileman_host")
+
     if Path("/etc/systemd/system/fritnet-client-ai.service").exists():
         caps.add("client_ai")
 
@@ -505,6 +511,38 @@ def default_actions(sentinel_stack_dir: Path, console_repo_dir: Path, local_cach
             cwd=sdir,
             badge="HOST",
             requires_capability="host_hive",
+        ),
+        ConsoleAction(
+            id="hive-mobile-pair-operator",
+            label="Pair MobileMan Phone (Operator)",
+            category="Fritnet Hive",
+            description="Generate a single-use MobileMan HTTPS (:8791) operator pairing code and show the local CA setup URL & fingerprint.",
+            command=(
+                "HIVE_BIN=/opt/sentinel-healer/fritnet_hive.py; "
+                f"[ -f \"$HIVE_BIN\" ] || HIVE_BIN={shlex.quote(sdir + '/fritnet_hive.py')}; "
+                "pkexec /usr/bin/python3 \"$HIVE_BIN\" pair --role mobile_operator --ttl 600 --start-if-inactive"
+            ),
+            requires_root=True,
+            confirm=False,
+            cwd=sdir,
+            badge="HOST",
+            requires_capability="mobileman_host",
+        ),
+        ConsoleAction(
+            id="hive-mobile-pair-viewer",
+            label="Pair MobileMan Phone (Viewer)",
+            category="Fritnet Hive",
+            description="Generate a single-use MobileMan HTTPS (:8791) read-only viewer pairing code and show the local CA setup URL & fingerprint.",
+            command=(
+                "HIVE_BIN=/opt/sentinel-healer/fritnet_hive.py; "
+                f"[ -f \"$HIVE_BIN\" ] || HIVE_BIN={shlex.quote(sdir + '/fritnet_hive.py')}; "
+                "pkexec /usr/bin/python3 \"$HIVE_BIN\" pair --role mobile_viewer --ttl 600 --start-if-inactive"
+            ),
+            requires_root=True,
+            confirm=False,
+            cwd=sdir,
+            badge="HOST",
+            requires_capability="mobileman_host",
         ),
         ConsoleAction(
             id="hive-configure-net",
