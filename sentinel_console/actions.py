@@ -516,11 +516,11 @@ def default_actions(sentinel_stack_dir: Path, console_repo_dir: Path, local_cach
             id="hive-mobile-pair-operator",
             label="Pair MobileMan Phone (Operator)",
             category="Fritnet Hive",
-            description="Generate a single-use MobileMan HTTPS (:8791) operator pairing code and show the local CA setup URL & fingerprint.",
+            description="Generate a single-use MobileMan HTTPS (:8791) operator pairing code with scannable QR barcode & SSH prefill.",
             command=(
                 "HIVE_BIN=/opt/sentinel-healer/fritnet_hive.py; "
                 f"[ -f \"$HIVE_BIN\" ] || HIVE_BIN={shlex.quote(sdir + '/fritnet_hive.py')}; "
-                "pkexec /usr/bin/python3 \"$HIVE_BIN\" pair --role mobile_operator --ttl 600 --start-if-inactive"
+                "pkexec /usr/bin/python3 \"$HIVE_BIN\" pair --role mobile_operator --ttl 600 --qr --start-if-inactive"
             ),
             requires_root=True,
             confirm=False,
@@ -532,11 +532,11 @@ def default_actions(sentinel_stack_dir: Path, console_repo_dir: Path, local_cach
             id="hive-mobile-pair-viewer",
             label="Pair MobileMan Phone (Viewer)",
             category="Fritnet Hive",
-            description="Generate a single-use MobileMan HTTPS (:8791) read-only viewer pairing code and show the local CA setup URL & fingerprint.",
+            description="Generate a single-use MobileMan HTTPS (:8791) read-only viewer pairing code with scannable QR barcode.",
             command=(
                 "HIVE_BIN=/opt/sentinel-healer/fritnet_hive.py; "
                 f"[ -f \"$HIVE_BIN\" ] || HIVE_BIN={shlex.quote(sdir + '/fritnet_hive.py')}; "
-                "pkexec /usr/bin/python3 \"$HIVE_BIN\" pair --role mobile_viewer --ttl 600 --start-if-inactive"
+                "pkexec /usr/bin/python3 \"$HIVE_BIN\" pair --role mobile_viewer --ttl 600 --qr --start-if-inactive"
             ),
             requires_root=True,
             confirm=False,

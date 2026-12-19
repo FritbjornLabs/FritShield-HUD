@@ -368,6 +368,7 @@ class ConsoleRuntime:
             user_timers=config.user_timers,
             ollama_url=config.ollama_url,
             sentinel_stack_dir=config.sentinel_stack_dir,
+            user_state_dir=config.state_dir,
         )
         self.bridge = BridgeClient(
             bridge_snapshot_path=config.bridge_snapshot_path,

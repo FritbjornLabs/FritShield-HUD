@@ -666,11 +666,13 @@ class HostTelemetryCollector:
         user_timers: list[str],
         ollama_url: str = "http://127.0.0.1:11434",
         sentinel_stack_dir: Path | None = None,
+        user_state_dir: Path | None = None,
     ) -> None:
         self.services = services
         self.user_timers = user_timers
         self.ollama_url = ollama_url
         self.sentinel_stack_dir = sentinel_stack_dir or (Path.home() / "sentinel-stack")
+        self.user_state_dir = user_state_dir
 
         self._prev_ts: float = time.monotonic()
         self._prev_cpu = _read_proc_stat()
@@ -688,7 +690,8 @@ class HostTelemetryCollector:
             "running_models": [],
         }
         self._cached_knowledge_loop: dict[str, Any] = read_knowledge_loop_metrics(
-            sentinel_stack_dir=self.sentinel_stack_dir
+            sentinel_stack_dir=self.sentinel_stack_dir,
+            user_state_dir=self.user_state_dir,
         )
 
         self._host_meta = {
@@ -760,7 +763,8 @@ class HostTelemetryCollector:
             self._cached_services = _read_systemd_services(self.services, self.user_timers)
             self._cached_ollama = _read_ollama_status(self.ollama_url)
             self._cached_knowledge_loop = read_knowledge_loop_metrics(
-                sentinel_stack_dir=self.sentinel_stack_dir
+                sentinel_stack_dir=self.sentinel_stack_dir,
+                user_state_dir=self.user_state_dir,
             )
             self._last_slow_ts = mono_ts
 
