@@ -305,14 +305,34 @@ def sanitize_advice(items: Any) -> list[dict[str, Any]]:
     for item in items[:25]:
         if not isinstance(item, dict):
             continue
+        anom = item.get("anomaly") if isinstance(item.get("anomaly"), dict) else {}
+        adv = item.get("advice") if isinstance(item.get("advice"), dict) else {}
+        risk_level = str(adv.get("risk_level") or item.get("risk_level") or item.get("severity") or "unknown").lower()
+        root_cause = redact_secrets(
+            str(adv.get("root_cause") or item.get("root_cause") or item.get("summary") or anom.get("description") or "")
+        )[:240]
+        component = redact_secrets(str(anom.get("component") or item.get("component") or ""))[:120]
+        code = redact_secrets(str(anom.get("code") or item.get("code") or ""))[:64]
+        description = redact_secrets(str(anom.get("description") or item.get("description") or ""))[:240]
+        verdict = redact_secrets(str(adv.get("verdict") or item.get("verdict") or ""))[:64]
+        confidence = adv.get("confidence", item.get("confidence"))
+        raw_cmds = adv.get("remediation_commands") or item.get("remediation_commands") or []
+        cmds = [redact_secrets(str(c))[:180] for c in raw_cmds[:6]] if isinstance(raw_cmds, list) else []
         cleaned.append(
             {
                 "index": item.get("index"),
                 "status": item.get("status", "pending"),
-                "severity": item.get("severity", "info"),
+                "severity": risk_level if risk_level != "unknown" else str(item.get("severity", "info")),
+                "risk_level": risk_level,
+                "verdict": verdict,
+                "confidence": confidence,
                 "timestamp": item.get("timestamp"),
-                "root_cause": redact_secrets(str(item.get("root_cause", item.get("summary", ""))))[:240],
-                "component": redact_secrets(str(item.get("component", "")))[:120],
+                "root_cause": root_cause,
+                "component": component,
+                "code": code,
+                "description": description,
+                "remediation_commands": cmds,
+                "proposed_fix": "; ".join(cmds) if cmds else "",
             }
         )
     return cleaned
