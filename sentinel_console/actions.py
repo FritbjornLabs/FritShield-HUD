@@ -564,13 +564,13 @@ def default_actions(sentinel_stack_dir: Path, console_repo_dir: Path, local_cach
         ),
         ConsoleAction(
             id="bashcraft-remote-terminal",
-            label="BashCraft Remote Admin Terminal",
+            label="BashCraft Pop-Up Remote Tunnel",
             category="Fritnet Hive",
-            description="Open a time-boxed, pkexec-gated, key-only LAN SSH admin terminal to a paired node when AI recovery fails.",
+            description="Open a specialized standalone pop-up CMD tunnel (key-only LAN SSH + remote kernel presets + local CLI + AI Co-Pilot) to a paired node.",
             command=(
                 "read -r -p 'Target node_id (e.g. aaron-HP-Laptop-14-fq0xxx): ' nid && "
                 "if [ -z \"$nid\" ]; then echo 'Cancelled.'; else "
-                "read -r -p \"SSH user [$(whoami)]: \" suser && "
+                "read -r -p \"SSH user [auto]: \" suser && "
                 "read -r -p 'Lease TTL minutes [15]: ' sttl && "
                 "pkexec /usr/bin/true && "
                 "python3 -m bashcraft.cli remote \"$nid\" "
@@ -579,7 +579,7 @@ def default_actions(sentinel_stack_dir: Path, console_repo_dir: Path, local_cach
             requires_root=True,
             confirm=True,
             cwd=sdir,
-            badge="SSH",
+            badge="TUNNEL",
             requires_capability="bashcraft_host",
         ),
         ConsoleAction(
