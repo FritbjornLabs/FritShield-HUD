@@ -584,16 +584,18 @@ def default_actions(sentinel_stack_dir: Path, console_repo_dir: Path, local_cach
         ),
         ConsoleAction(
             id="bashcraft-send-file",
-            label="BashCraft Send File -> Node (One-Way)",
+            label="BashCraft Send File / Backup -> Node (One-Way)",
             category="Fritnet Hive",
-            description="Transfer a local Host file or folder to a paired node over an active BashCraft SSH tunnel (strictly Host -> Node ONLY; Node -> Host is forbidden).",
+            description="Transfer a local Host file, folder, or multi-GB backup archive to a paired node over an active BashCraft SSH tunnel with no wall-clock timeout and optional resumable rsync (--resume). Strictly Host -> Node ONLY; Node -> Host is forbidden.",
             command=(
                 "python3 -m bashcraft.cli sessions && echo '' && "
-                "read -r -p 'Local Host file/folder path: ' lpath && "
+                "read -r -p 'Local Host file/folder/backup path: ' lpath && "
                 "if [ -z \"$lpath\" ]; then echo 'Cancelled.'; else "
                 "read -r -p 'Remote destination path on node [remote home]: ' rdest && "
                 "read -r -p 'Active session_id [auto if sole active]: ' sid && "
-                "python3 -m bashcraft.cli send \"$lpath\" "
+                "read -r -p 'Enable resumable multi-GB backup mode (--resume)? [Y/n]: ' ures && "
+                "rflag='--resume'; case \"$ures\" in [nN]*) rflag='';; esac && "
+                "python3 -m bashcraft.cli send $rflag \"$lpath\" "
                 "${rdest:+--to \"$rdest\"} ${sid:+--session \"$sid\"}; fi"
             ),
             requires_root=False,
