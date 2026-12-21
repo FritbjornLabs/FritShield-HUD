@@ -77,6 +77,19 @@ def default_token_socket_path() -> Path:
     return Path(runtime_dir) / "sentinel-console.sock"
 
 
+def is_unity_hud_installed(home: Path | None = None, sentinel_stack_dir: Path | None = None) -> bool:
+    """Detect whether FritShield Unity HUD (:8797) is installed for the current user/system."""
+    h = home or Path.home()
+    sdir = sentinel_stack_dir or (h / "sentinel-stack")
+    return (
+        (h / ".local" / "bin" / "fritshield-unity-ui").exists()
+        or (h / ".local" / "bin" / "fritshield-unity-hud").exists()
+        or (h / ".config" / "systemd" / "user" / "fritshield-unity-hud.service").exists()
+        or (sdir / "fritshield_unity" / "hud_server.py").is_file()
+        or Path("/usr/bin/fritshield-unity-hud").exists()
+    )
+
+
 @dataclass
 class ConsoleConfig:
     host: str = "127.0.0.1"
@@ -105,6 +118,8 @@ class ConsoleConfig:
     console_repo_dir: Path = field(
         default_factory=lambda: Path(__file__).resolve().parent.parent
     )
+    unity_hud_url: str = "http://127.0.0.1:8797"
+    redirect_to_unity: bool = False
     services: list[str] = field(default_factory=lambda: list(DEFAULT_SERVICES))
     user_timers: list[str] = field(default_factory=lambda: list(DEFAULT_USER_TIMERS))
 
@@ -114,6 +129,8 @@ class ConsoleConfig:
             raise ValueError(f"Port must be an unprivileged local port (1024-65535), got {self.port}")
         self.port = int(self.port)
         self.ollama_url = validate_loopback_url(self.ollama_url)
+        self.unity_hud_url = validate_loopback_url(self.unity_hud_url)
+        self.redirect_to_unity = bool(self.redirect_to_unity)
         self.sample_interval_sec = max(0.5, min(10.0, float(self.sample_interval_sec)))
         self.history_retention_hours = max(1, min(168, int(self.history_retention_hours)))
         self.ollama_timeout_sec = max(10.0, min(240.0, float(self.ollama_timeout_sec)))
@@ -219,5 +236,20 @@ class ConsoleConfig:
             kwargs["token_socket_path"] = Path(raw_sock) if raw_sock else None
         if "token_rotation_interval_sec" in data:
             kwargs["token_rotation_interval_sec"] = float(data["token_rotation_interval_sec"])
+        if "unity_hud_url" in data:
+            kwargs["unity_hud_url"] = str(data["unity_hud_url"])
+        if os.environ.get("SENTINEL_CONSOLE_UNITY_URL"):
+            kwargs["unity_hud_url"] = os.environ["SENTINEL_CONSOLE_UNITY_URL"]
+
+        raw_redir_env = os.environ.get("SENTINEL_CONSOLE_REDIRECT_UNITY", "").strip().lower()
+        if raw_redir_env in ("1", "true", "yes", "on"):
+            kwargs["redirect_to_unity"] = True
+        elif raw_redir_env in ("0", "false", "no", "off"):
+            kwargs["redirect_to_unity"] = False
+        elif "redirect_to_unity" in data:
+            kwargs["redirect_to_unity"] = bool(data["redirect_to_unity"])
+        else:
+            sdir = Path(kwargs.get("sentinel_stack_dir", Path.home() / "sentinel-stack"))
+            kwargs["redirect_to_unity"] = is_unity_hud_installed(sentinel_stack_dir=sdir)
 
         return cls(**kwargs)

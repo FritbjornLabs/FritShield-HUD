@@ -5,6 +5,11 @@ set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 URL="${SENTINEL_CONSOLE_URL:-http://127.0.0.1:8787/}"
+URL_EXPLICIT=0
+if [ -n "${SENTINEL_CONSOLE_URL:-}" ]; then
+    URL_EXPLICIT=1
+fi
+LEGACY_MODE="${SENTINEL_CONSOLE_LEGACY:-0}"
 MODE="app"
 WINDOW_SIZE_EXPLICIT="${SENTINEL_CONSOLE_WINDOW_SIZE:-}"
 DEFAULT_WINDOW_SIZE="1240x820"
@@ -16,11 +21,12 @@ usage() {
     cat <<'EOF'
 Usage: launch-console.sh [OPTIONS]
 
-Launch Sentinel Console locally in its own standalone adjustable web-app window.
+Launch FritShield Unity HUD (when installed) or legacy Sentinel Console locally.
 
 Options:
   --app, --window       Open in standalone resizable web-app window (default)
   --browser, --tab      Open in default browser tab via xdg-open
+  --legacy              Open legacy Sentinel Console (:8787) without redirecting to Unity HUD
   --size WxH            Initial/override window size (e.g. 1240x820 or 980x720)
   --url URL             Override local URL (default: http://127.0.0.1:8787/)
   --browser-bin PATH    Explicit browser binary to use for web-app window
@@ -39,6 +45,10 @@ while [ "$#" -gt 0 ]; do
             MODE="browser"
             shift
             ;;
+        --legacy)
+            LEGACY_MODE=1
+            shift
+            ;;
         --size)
             [ "$#" -ge 2 ] || { echo "[ERROR] --size requires WxH (e.g. 1240x820)" >&2; exit 2; }
             WINDOW_SIZE_EXPLICIT="$2"
@@ -47,6 +57,7 @@ while [ "$#" -gt 0 ]; do
         --url)
             [ "$#" -ge 2 ] || { echo "[ERROR] --url requires a URL" >&2; exit 2; }
             URL="$2"
+            URL_EXPLICIT=1
             shift 2
             ;;
         --browser-bin)
@@ -69,6 +80,31 @@ while [ "$#" -gt 0 ]; do
             ;;
     esac
 done
+
+# Redirect legacy HUD launchers to FritShield Unity HUD GUI when Unity is installed in HOME
+UNITY_UI_BIN="${FRITSHIELD_UNITY_UI_BIN:-${HOME}/.local/bin/fritshield-unity-ui}"
+UNITY_URL="${FRITSHIELD_UNITY_URL:-http://127.0.0.1:8797/}"
+if [ "${LEGACY_MODE}" != "1" ] && [ "${URL_EXPLICIT}" -eq 0 ] && [ -x "${UNITY_UI_BIN}" ]; then
+    if [ "${DRY_RUN}" -eq 1 ]; then
+        if [ "${MODE}" = "browser" ]; then
+            printf 'xdg-open %q\n' "${UNITY_URL}"
+        else
+            printf '%q\n' "${UNITY_UI_BIN}"
+        fi
+        exit 0
+    fi
+    if [ "${MODE}" = "browser" ] && command -v xdg-open >/dev/null 2>&1; then
+        if command -v systemctl >/dev/null 2>&1; then
+            systemctl --user start fritshield-unity-hud.service >/dev/null 2>&1 || true
+        fi
+        nohup xdg-open "${UNITY_URL}" >/dev/null 2>&1 &
+        disown 2>/dev/null || true
+        exit 0
+    fi
+    nohup "${UNITY_UI_BIN}" >/dev/null 2>&1 &
+    disown 2>/dev/null || true
+    exit 0
+fi
 
 # Normalize trailing slash for health probe
 BASE_URL="${URL%/}"
