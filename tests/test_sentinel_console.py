@@ -1090,6 +1090,89 @@ class TestGenerativeUIHUD(unittest.TestCase):
                 self.assertFalse(act.requires_root)
                 self.assertNotIn("git push", act.command)
 
+    def test_legacy_hud_redirects_to_fritshield_unity_hud(self) -> None:
+        import http.client
+
+        repo_root = Path(__file__).resolve().parent.parent
+        launcher = repo_root / "scripts" / "launch-console.sh"
+
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            cfg = ConsoleConfig(
+                host="127.0.0.1",
+                port=18788,
+                state_dir=td_path / "state",
+                config_dir=td_path / "config",
+                bridge_snapshot_path=td_path / "no-bridge.json",
+                token_socket_path=None,
+                unity_hud_url="http://127.0.0.1:18797",
+                redirect_to_unity=True,
+            )
+            server, runtime = create_server(cfg, enable_journal_watcher=False)
+            thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+            thread.start()
+            try:
+                # 1. Visiting legacy root `/` returns 302 redirect to Unity HUD URL
+                conn = http.client.HTTPConnection("127.0.0.1", cfg.port, timeout=3)
+                conn.request("GET", "/", headers={"Host": f"127.0.0.1:{cfg.port}"})
+                resp = conn.getresponse()
+                body = resp.read().decode("utf-8")
+                self.assertEqual(resp.status, 302)
+                self.assertEqual(resp.getheader("Location"), "http://127.0.0.1:18797/")
+                self.assertIn("http://127.0.0.1:18797/", body)
+                conn.close()
+
+                # 2. Explicit `?legacy=1` still serves legacy Sentinel Console fallback HTML
+                conn = http.client.HTTPConnection("127.0.0.1", cfg.port, timeout=3)
+                conn.request("GET", "/?legacy=1", headers={"Host": f"127.0.0.1:{cfg.port}"})
+                resp = conn.getresponse()
+                legacy_html = resp.read().decode("utf-8")
+                self.assertEqual(resp.status, 200)
+                self.assertIn(runtime.api_token, legacy_html)
+                conn.close()
+
+                # 3. API health endpoint stays JSON
+                conn = http.client.HTTPConnection("127.0.0.1", cfg.port, timeout=3)
+                conn.request("GET", "/api/v1/health", headers={"Host": f"127.0.0.1:{cfg.port}"})
+                resp = conn.getresponse()
+                health = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(resp.status, 200)
+                self.assertTrue(health["ok"])
+                conn.close()
+            finally:
+                server.shutdown()
+                server.server_close()
+                runtime.stop()
+
+            # 4. launch-console.sh redirects to fritshield-unity-ui when Unity is installed in HOME
+            fake_home = td_path / "unity_home"
+            fake_bin = fake_home / ".local" / "bin"
+            fake_bin.mkdir(parents=True)
+            fake_unity_ui = fake_bin / "fritshield-unity-ui"
+            fake_unity_ui.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+            fake_unity_ui.chmod(0o755)
+
+            env = {**os.environ, "HOME": str(fake_home)}
+            env.pop("SENTINEL_CONSOLE_URL", None)
+            env.pop("SENTINEL_CONSOLE_LEGACY", None)
+            dry_unity = subprocess.run(
+                [str(launcher), "--dry-run"],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertIn(str(fake_unity_ui), dry_unity.stdout)
+
+            dry_legacy = subprocess.run(
+                [str(launcher), "--dry-run", "--legacy"],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertIn("http://127.0.0.1:8787/", dry_legacy.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

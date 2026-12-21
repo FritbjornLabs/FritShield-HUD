@@ -1739,8 +1739,65 @@ def make_handler(runtime: ConsoleRuntime) -> type[BaseHTTPRequestHandler]:
             finally:
                 runtime.broker.unsubscribe(sub)
 
+        def _should_redirect_to_unity(self, path: str, qs: dict[str, list[str]]) -> bool:
+            if not runtime.config.redirect_to_unity:
+                return False
+            if path not in ("", "/", "/index.html"):
+                return False
+            legacy_flag = (qs.get("legacy") or ["0"])[0].strip().lower()
+            return legacy_flag not in ("1", "true", "yes")
+
+        def _ensure_unity_hud_awake(self) -> None:
+            parsed = urlparse(runtime.config.unity_hud_url)
+            u_host = parsed.hostname or "127.0.0.1"
+            u_port = parsed.port or 8797
+            try:
+                with socket.create_connection((u_host, u_port), timeout=0.15):
+                    return
+            except OSError:
+                pass
+            if u_port == 8797:
+                try:
+                    subprocess.Popen(
+                        ["systemctl", "--user", "start", "fritshield-unity-hud.service"],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                    )
+                    for _ in range(8):
+                        time.sleep(0.1)
+                        try:
+                            with socket.create_connection((u_host, u_port), timeout=0.1):
+                                return
+                        except OSError:
+                            continue
+                except OSError:
+                    pass
+
+        def _send_unity_redirect(self, *, head_only: bool = False) -> None:
+            self._ensure_unity_hud_awake()
+            target_url = f"{runtime.config.unity_hud_url.rstrip('/')}/"
+            html = (
+                "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
+                f"<meta http-equiv=\"refresh\" content=\"0; url={target_url}\">"
+                "<title>Redirecting to FritShield Unity HUD</title></head>"
+                "<body style=\"background:#060c17;color:#e2e8f0;font-family:sans-serif;padding:2rem;\">"
+                f"<p>Redirecting to <a href=\"{target_url}\" style=\"color:#38bdf8;\">FritShield Unity HUD ({target_url})</a>&hellip;</p>"
+                "</body></html>"
+            ).encode("utf-8")
+            self.send_response(HTTPStatus.FOUND)
+            self._send_common_headers("text/html; charset=utf-8", len(html))
+            self.send_header("Location", target_url)
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            if not head_only:
+                self.wfile.write(html)
+
         def do_HEAD(self) -> None:
             if not self._check_local_host():
+                return
+            parsed = urlparse(self.path)
+            if self._should_redirect_to_unity(parsed.path, parse_qs(parsed.query)):
+                self._send_unity_redirect(head_only=True)
                 return
             self.send_response(HTTPStatus.OK)
             self._send_common_headers("text/plain; charset=utf-8", 0)
@@ -1752,6 +1809,10 @@ def make_handler(runtime: ConsoleRuntime) -> type[BaseHTTPRequestHandler]:
             parsed = urlparse(self.path)
             path = parsed.path
             qs = parse_qs(parsed.query)
+
+            if self._should_redirect_to_unity(path, qs):
+                self._send_unity_redirect(head_only=False)
+                return
 
             if path == "/api/v1/health":
                 health_state = runtime.get_health_status()
@@ -2275,6 +2336,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--host", default=None, help="Loopback bind host (default: 127.0.0.1; non-loopback rejected)")
     parser.add_argument("--port", type=int, default=None, help="Local TCP port (default: 8787)")
     parser.add_argument("--config", type=Path, default=None, help="Optional config.json path")
+    parser.add_argument("--no-unity-redirect", action="store_true", help="Serve legacy Sentinel Console UI instead of redirecting / to Unity HUD (:8797)")
     parser.add_argument("--version", action="store_true", help="Print version and exit")
     args = parser.parse_args(argv)
 
@@ -2284,6 +2346,8 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         cfg = ConsoleConfig.load(host=args.host, port=args.port, config_file=args.config)
+        if args.no_unity_redirect:
+            cfg.redirect_to_unity = False
     except ValueError as exc:
         print(f"[ERROR] {exc}", file=sys.stderr)
         return 2

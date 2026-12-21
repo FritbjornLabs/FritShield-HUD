@@ -119,7 +119,9 @@ def detect_installed_capabilities(sentinel_stack_dir: Path) -> set[str]:
 
     if (
         (home / ".local" / "bin" / "fritshield-unity-hud").exists()
+        or (home / ".local" / "bin" / "fritshield-unity-ui").exists()
         or (home / ".config" / "systemd" / "user" / "fritshield-unity-hud.service").exists()
+        or (sentinel_stack_dir / "fritshield_unity" / "hud_server.py").is_file()
         or (home / "fritshield-unity" / "fritshield_unity" / "hud_server.py").is_file()
         or Path("/usr/bin/fritshield-unity-hud").exists()
     ):
@@ -887,6 +889,18 @@ def default_actions(sentinel_stack_dir: Path, console_repo_dir: Path, local_cach
             confirm=False,
             badge="UNITY",
             requires_capability="unity_hud",
+        ),
+        ConsoleAction(
+            id="unity-bashcraft-transfer",
+            label="Open Unity Drag & Drop Node Transfer",
+            category="Unity HUD",
+            description="Open FritShield Unity HUD (http://127.0.0.1:8797/) for one-way Host -> Node drag-and-drop file transfer over BashCraft SSH.",
+            command="if [ -x \"$HOME/.local/bin/fritshield-unity-ui\" ]; then \"$HOME/.local/bin/fritshield-unity-ui\"; else xdg-open http://127.0.0.1:8797/; fi",
+            requires_root=False,
+            confirm=False,
+            keep_open=False,
+            badge="TRANSFER",
+            requires_capability="bashcraft_host",
         ),
     ]
 
