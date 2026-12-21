@@ -125,6 +125,12 @@ def detect_installed_capabilities(sentinel_stack_dir: Path) -> set[str]:
     ):
         caps.add("unity_hud")
 
+    if "host_hive" in caps and (
+        (home / "bashcraft" / "bashcraft" / "remote_admin.py").is_file()
+        or shutil.which("bashcraft") is not None
+    ):
+        caps.add("bashcraft_host")
+
     return caps
 
 
@@ -555,6 +561,38 @@ def default_actions(sentinel_stack_dir: Path, console_repo_dir: Path, local_cach
             cwd=sdir,
             badge="UFW",
             requires_capability="host_hive",
+        ),
+        ConsoleAction(
+            id="bashcraft-remote-terminal",
+            label="BashCraft Remote Admin Terminal",
+            category="Fritnet Hive",
+            description="Open a time-boxed, pkexec-gated, key-only LAN SSH admin terminal to a paired node when AI recovery fails.",
+            command=(
+                "read -r -p 'Target node_id (e.g. aaron-HP-Laptop-14-fq0xxx): ' nid && "
+                "if [ -z \"$nid\" ]; then echo 'Cancelled.'; else "
+                "read -r -p \"SSH user [$(whoami)]: \" suser && "
+                "read -r -p 'Lease TTL minutes [15]: ' sttl && "
+                "pkexec /usr/bin/true && "
+                "python3 -m bashcraft.cli remote \"$nid\" "
+                "${suser:+--user \"$suser\"} --ttl \"${sttl:-15}\" --approve; fi"
+            ),
+            requires_root=True,
+            confirm=True,
+            cwd=sdir,
+            badge="SSH",
+            requires_capability="bashcraft_host",
+        ),
+        ConsoleAction(
+            id="bashcraft-remote-sessions",
+            label="BashCraft Remote Leases & Audit",
+            category="Fritnet Hive",
+            description="List BashCraft remote admin intervention session leases and verify the SHA-256 audit ledger.",
+            command="python3 -m bashcraft.cli sessions --all && python3 -m bashcraft.cli audit-verify",
+            requires_root=False,
+            confirm=False,
+            cwd=sdir,
+            badge="AUDIT",
+            requires_capability="bashcraft_host",
         ),
         ConsoleAction(
             id="hive-discover",
