@@ -566,7 +566,7 @@ def default_actions(sentinel_stack_dir: Path, console_repo_dir: Path, local_cach
             id="bashcraft-remote-terminal",
             label="BashCraft Pop-Up Remote Tunnel",
             category="Fritnet Hive",
-            description="Open a specialized standalone pop-up CMD tunnel (key-only LAN SSH + remote kernel presets + local CLI + AI Co-Pilot) to a paired node.",
+            description="Open a specialized standalone pop-up CMD tunnel (key-only LAN SSH + one-way Host -> Node :send transfer + remote kernel presets + local CLI + AI Co-Pilot) to a paired node.",
             command=(
                 "read -r -p 'Target node_id (e.g. aaron-HP-Laptop-14-fq0xxx): ' nid && "
                 "if [ -z \"$nid\" ]; then echo 'Cancelled.'; else "
@@ -580,6 +580,26 @@ def default_actions(sentinel_stack_dir: Path, console_repo_dir: Path, local_cach
             confirm=True,
             cwd=sdir,
             badge="TUNNEL",
+            requires_capability="bashcraft_host",
+        ),
+        ConsoleAction(
+            id="bashcraft-send-file",
+            label="BashCraft Send File -> Node (One-Way)",
+            category="Fritnet Hive",
+            description="Transfer a local Host file or folder to a paired node over an active BashCraft SSH tunnel (strictly Host -> Node ONLY; Node -> Host is forbidden).",
+            command=(
+                "python3 -m bashcraft.cli sessions && echo '' && "
+                "read -r -p 'Local Host file/folder path: ' lpath && "
+                "if [ -z \"$lpath\" ]; then echo 'Cancelled.'; else "
+                "read -r -p 'Remote destination path on node [remote home]: ' rdest && "
+                "read -r -p 'Active session_id [auto if sole active]: ' sid && "
+                "python3 -m bashcraft.cli send \"$lpath\" "
+                "${rdest:+--to \"$rdest\"} ${sid:+--session \"$sid\"}; fi"
+            ),
+            requires_root=False,
+            confirm=True,
+            cwd=sdir,
+            badge="SEND",
             requires_capability="bashcraft_host",
         ),
         ConsoleAction(
