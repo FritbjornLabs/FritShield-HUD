@@ -355,6 +355,24 @@ def default_actions(sentinel_stack_dir: Path, console_repo_dir: Path, local_cach
             requires_capability="ollama",
         ),
         ConsoleAction(
+            id="ollama-enable-health",
+            label="Reload & Enable Ollama + Health Check",
+            category="AI & Agents",
+            description="Run systemctl daemon-reload, enable --now ollama.service, and verify 127.0.0.1:11434/api/tags reachability.",
+            command=(
+                "pkexec /bin/sh -c '/usr/bin/systemctl daemon-reload && "
+                "(/usr/bin/systemctl reset-failed ollama.service >/dev/null 2>&1 || true) && "
+                "/usr/bin/systemctl enable --now ollama.service' && "
+                "systemctl is-active --quiet ollama.service && "
+                "curl -sf --max-time 3 http://127.0.0.1:11434/api/tags >/dev/null && "
+                "echo '[OK] ollama.service active & enabled; http://127.0.0.1:11434/api/tags reachable.'"
+            ),
+            requires_root=True,
+            confirm=False,
+            badge="REPAIR",
+            requires_capability="ollama",
+        ),
+        ConsoleAction(
             id="agent-hands-info",
             label="Agent Hands CLI Help",
             category="AI & Agents",
