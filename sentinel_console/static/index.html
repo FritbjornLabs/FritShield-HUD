@@ -77,8 +77,10 @@
             <button id="mode-refine-btn" class="seg-btn" type="button" data-mode="refine" title="Modify the currently displayed HUD layout conversationally">Refine</button>
           </div>
 
-          <select id="genui-model-select" class="genui-select" aria-label="Local Ollama model" title="Choose which local Ollama model composes the HUD">
-            <option value="gemma4-fast:latest">gemma4-fast:latest</option>
+          <select id="genui-model-select" class="genui-select" aria-label="Local Ollama model" title="Choose any local Ollama model (lightweight Workstation Qwen or Host Gemma — 3rd-party models provided AS IS)">
+            <option value="gemma4-fast:latest">gemma4-fast:latest (Host / 16GB+)</option>
+            <option value="qwen2.5:1.5b">qwen2.5:1.5b (Workstation ~1GB)</option>
+            <option value="qwen2.5:0.5b">qwen2.5:0.5b (Laptop ~400MB)</option>
           </select>
 
           <label class="genui-think-toggle" title="Enable Gemma 4 deep reasoning before emitting JSON (slower, deeper analysis)">
@@ -105,6 +107,10 @@
           </select>
           <button id="genui-delete-ws-btn" class="ctrl-btn ctrl-mini hidden" type="button" title="Delete selected saved workspace">&times;</button>
         </div>
+      </div>
+
+      <div style="padding:0.35rem 0.75rem;font-size:0.74rem;color:var(--text-muted, #94a3b8);border-top:1px solid rgba(255,255,255,0.05);">
+        <strong>Third-Party AI (&ldquo;AS IS&rdquo;) &amp; User Choice:</strong> Ollama, Qwen, Gemma, Gemini, and user-pulled models are independent 3rd-party software provided strictly &ldquo;AS IS&rdquo; under upstream licenses without warranty or affiliation. Pull/select any model (<code>ollama pull &lt;tag&gt;</code>) or run without local AI.
       </div>
 
       <!-- Active Workspace Header & AI Status -->

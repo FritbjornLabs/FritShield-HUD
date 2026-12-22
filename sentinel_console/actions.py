@@ -710,6 +710,29 @@ def default_actions(sentinel_stack_dir: Path, console_repo_dir: Path, local_cach
             requires_capability="client_ai",
         ),
         ConsoleAction(
+            id="workstation-choose-ai-model",
+            label="Choose Workstation AI Model (or No-AI)",
+            category="AI & Agents",
+            description="Switch this workstation between lightweight qwen2.5:0.5b (~400MB), qwen2.5:1.5b (~1GB), gemma4-fast, any custom 3rd-party Ollama model (provided AS IS), or 0MB deterministic No-AI mode.",
+            command=(
+                "echo 'Third-Party AI Notice: Ollama, Qwen, Gemma, and user-selected models are independent 3rd-party software provided strictly AS IS under upstream licenses.' && "
+                "echo 'Examples: qwen2.5:0.5b (~400MB), qwen2.5:1.5b (~1GB), gemma4-fast, llama3.2:1b, or none (0MB No-AI)' && "
+                "read -r -p 'Enter desired model tag (or \"none\" to disable local AI): ' mchoice && "
+                "if [ -z \"$mchoice\" ]; then echo 'Cancelled.'; "
+                "elif [ -x /usr/bin/fritshield-workstation-setup ]; then "
+                "if [ \"$mchoice\" = \"none\" ]; then pkexec /usr/bin/fritshield-workstation-setup --no-ai; "
+                "else pkexec /usr/bin/fritshield-workstation-setup --model \"$mchoice\"; fi; "
+                "else "
+                "if [ \"$mchoice\" = \"none\" ]; then pkexec /usr/bin/python3 /opt/sentinel-healer/client/hardware_profiler.py --no-ai --write-config --apply-systemd; "
+                "else pkexec /usr/bin/python3 /opt/sentinel-healer/client/hardware_profiler.py --model \"$mchoice\" --write-config --apply-systemd && (command -v ollama >/dev/null 2>&1 && ollama pull \"$mchoice\" || true); fi; "
+                "pkexec /usr/bin/systemctl restart fritnet-client-ai.service; fi"
+            ),
+            requires_root=True,
+            confirm=False,
+            badge="AI-CHOICE",
+            requires_capability="client_ai",
+        ),
+        ConsoleAction(
             id="client-ai-journal",
             label="Tail Workstation Agent Logs",
             category="Diagnostics",
