@@ -117,15 +117,30 @@ def detect_installed_capabilities(sentinel_stack_dir: Path) -> set[str]:
     ):
         caps.add("clamav")
 
-    if (
+    unity_user_installed = (
         (home / ".local" / "bin" / "fritshield-unity-hud").exists()
         or (home / ".local" / "bin" / "fritshield-unity-ui").exists()
         or (home / ".config" / "systemd" / "user" / "fritshield-unity-hud.service").exists()
-        or (sentinel_stack_dir / "fritshield_unity" / "hud_server.py").is_file()
-        or (home / "fritshield-unity" / "fritshield_unity" / "hud_server.py").is_file()
         or Path("/usr/bin/fritshield-unity-hud").exists()
+    )
+    unity_opted_out = Path("/etc/fritshield-unity/disabled").exists()
+    if unity_user_installed or (
+        not unity_opted_out
+        and (
+            Path("/opt/sentinel-healer/fritshield_unity/hud_server.py").exists()
+            or (sentinel_stack_dir / "fritshield_unity" / "hud_server.py").is_file()
+            or (home / "fritshield-unity" / "fritshield_unity" / "hud_server.py").is_file()
+        )
     ):
         caps.add("unity_hud")
+
+    if (
+        (sentinel_stack_dir / "scripts" / "install-unity-hud.sh").is_file()
+        or (sentinel_stack_dir / "scripts" / "uninstall-unity-hud.sh").is_file()
+        or Path("/opt/sentinel-healer/scripts/install-unity-hud.sh").exists()
+        or Path("/opt/sentinel-healer/scripts/uninstall-unity-hud.sh").exists()
+    ):
+        caps.add("unity_lifecycle")
 
     if "host_hive" in caps and (
         (home / "bashcraft" / "bashcraft" / "remote_admin.py").is_file()
@@ -901,12 +916,60 @@ def default_actions(sentinel_stack_dir: Path, console_repo_dir: Path, local_cach
             id="unity-hud-status",
             label="FritShield Unity HUD Status",
             category="Unity HUD",
-            description="Check fritshield-unity-hud.service status and local loopback health endpoint.",
-            command="systemctl --user status fritshield-unity-hud.service --no-pager || true; echo ''; curl -fsS http://127.0.0.1:8797/api/v1/health || echo 'Unity HUD not running'",
+            description="Check fritshield-unity-hud.service status, opt-out flag, and local loopback health endpoint.",
+            command="systemctl --user status fritshield-unity-hud.service --no-pager || true; echo ''; [ -f /etc/fritshield-unity/disabled ] && echo 'Opt-out flag: /etc/fritshield-unity/disabled (ACTIVE)' || true; curl -fsS http://127.0.0.1:8797/api/v1/health || echo 'Unity HUD not running'",
             requires_root=False,
             confirm=False,
             badge="UNITY",
             requires_capability="unity_hud",
+        ),
+        ConsoleAction(
+            id="unity-hud-uninstall-preview",
+            label="Preview Unity HUD Uninstall (Dry-Run)",
+            category="Unity HUD",
+            description="Preview every service, launcher, icon, carrier hook, and directory that uninstall-unity-hud.sh would remove without making changes.",
+            command=(
+                "UNINST=/opt/sentinel-healer/scripts/uninstall-unity-hud.sh; "
+                f"[ -x \"$UNINST\" ] || UNINST={shlex.quote(sdir + '/scripts/uninstall-unity-hud.sh')}; "
+                "bash \"$UNINST\" --dry-run"
+            ),
+            requires_root=False,
+            confirm=False,
+            cwd=sdir,
+            badge="DRYRUN",
+            requires_capability="unity_hud",
+        ),
+        ConsoleAction(
+            id="unity-hud-uninstall",
+            label="Uninstall FritShield Unity HUD",
+            category="Unity HUD",
+            description="Cleanly stop and remove FritShield Unity HUD runtime artifacts and set /etc/fritshield-unity/disabled so fritshield-updater does not reinstall it (leaves source checkouts untouched).",
+            command=(
+                "UNINST=/opt/sentinel-healer/scripts/uninstall-unity-hud.sh; "
+                f"[ -x \"$UNINST\" ] || UNINST={shlex.quote(sdir + '/scripts/uninstall-unity-hud.sh')}; "
+                "bash \"$UNINST\" --use-pkexec"
+            ),
+            requires_root=True,
+            confirm=True,
+            cwd=sdir,
+            badge="REMOVE",
+            requires_capability="unity_lifecycle",
+        ),
+        ConsoleAction(
+            id="unity-hud-install",
+            label="Install / Re-Enable FritShield Unity HUD",
+            category="Unity HUD",
+            description="Install or re-enable FritShield Unity HUD (127.0.0.1:8797) and clear any /etc/fritshield-unity/disabled opt-out flag.",
+            command=(
+                "INST=/opt/sentinel-healer/scripts/install-unity-hud.sh; "
+                f"[ -x \"$INST\" ] || INST={shlex.quote(sdir + '/scripts/install-unity-hud.sh')}; "
+                "bash \"$INST\""
+            ),
+            requires_root=False,
+            confirm=True,
+            cwd=sdir,
+            badge="INSTALL",
+            requires_capability="unity_lifecycle",
         ),
         ConsoleAction(
             id="unity-bashcraft-transfer",

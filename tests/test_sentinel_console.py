@@ -1073,21 +1073,43 @@ class TestGenerativeUIHUD(unittest.TestCase):
             stack_dir = fake_home / "sentinel-stack"
             stack_dir.mkdir()
             with mock.patch("sentinel_console.actions.Path.home", return_value=fake_home), \
-                 mock.patch("sentinel_console.actions.Path.exists", autospec=True, side_effect=lambda p: False if str(p) == "/usr/bin/fritshield-unity-hud" else os.path.exists(p)):
+                 mock.patch(
+                     "sentinel_console.actions.Path.exists",
+                     autospec=True,
+                     side_effect=lambda p: False
+                     if str(p) in (
+                         "/usr/bin/fritshield-unity-hud",
+                         "/opt/sentinel-healer/fritshield_unity/hud_server.py",
+                         "/opt/sentinel-healer/scripts/install-unity-hud.sh",
+                         "/opt/sentinel-healer/scripts/uninstall-unity-hud.sh",
+                         "/etc/fritshield-unity/disabled",
+                     )
+                     else os.path.exists(p),
+                 ):
                 caps_before = detect_installed_capabilities(stack_dir)
                 self.assertNotIn("unity_hud", caps_before)
+                self.assertNotIn("unity_lifecycle", caps_before)
 
                 (fake_home / ".local" / "bin").mkdir(parents=True)
                 (fake_home / ".local" / "bin" / "fritshield-unity-hud").write_text("#!/bin/sh\n", encoding="utf-8")
+                (stack_dir / "scripts").mkdir(parents=True)
+                (stack_dir / "scripts" / "uninstall-unity-hud.sh").write_text("#!/bin/sh\n", encoding="utf-8")
                 caps_after = detect_installed_capabilities(stack_dir)
                 self.assertIn("unity_hud", caps_after)
+                self.assertIn("unity_lifecycle", caps_after)
 
             actions = default_actions(stack_dir, fake_home / "sentinel-console", fake_home / "cache.json")
             unity_actions = {a.id: a for a in actions if a.requires_capability == "unity_hud"}
             self.assertIn("unity-hud-open", unity_actions)
             self.assertIn("unity-hud-status", unity_actions)
+            self.assertIn("unity-hud-uninstall-preview", unity_actions)
             for act in unity_actions.values():
                 self.assertFalse(act.requires_root)
+                self.assertNotIn("git push", act.command)
+            lifecycle_actions = {a.id: a for a in actions if a.requires_capability == "unity_lifecycle"}
+            self.assertIn("unity-hud-uninstall", lifecycle_actions)
+            self.assertIn("unity-hud-install", lifecycle_actions)
+            for act in lifecycle_actions.values():
                 self.assertNotIn("git push", act.command)
 
     def test_legacy_hud_redirects_to_fritshield_unity_hud(self) -> None:
