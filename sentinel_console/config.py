@@ -78,14 +78,16 @@ def default_token_socket_path() -> Path:
 
 
 def is_unity_hud_installed(home: Path | None = None, sentinel_stack_dir: Path | None = None) -> bool:
-    """Detect whether FritShield Unity HUD (:8797) is installed for the current user/system."""
+    """Detect whether FritShield Unity HUD (:8797) runtime is actively installed (and not opted out)."""
+    if Path("/etc/fritshield-unity/disabled").is_file():
+        return False
     h = home or Path.home()
-    sdir = sentinel_stack_dir or (h / "sentinel-stack")
+    _ = sentinel_stack_dir
     return (
         (h / ".local" / "bin" / "fritshield-unity-ui").exists()
         or (h / ".local" / "bin" / "fritshield-unity-hud").exists()
         or (h / ".config" / "systemd" / "user" / "fritshield-unity-hud.service").exists()
-        or (sdir / "fritshield_unity" / "hud_server.py").is_file()
+        or Path("/opt/sentinel-healer/fritshield_unity/hud_server.py").is_file()
         or Path("/usr/bin/fritshield-unity-hud").exists()
     )
 
