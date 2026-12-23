@@ -273,6 +273,42 @@ class TestBridgeAndActions(unittest.TestCase):
         with self.assertRaises(ValueError):
             apply_unit_action("pause", ["ssh.service"], dry_run=True)
 
+        # Masked FritShield units with an underlying unit file are unmasked on resume (while non-FritShield masked units stay skipped)
+        from unittest import mock
+
+        calls: list[list[str]] = []
+
+        def _fake_systemctl(argv, **kwargs):
+            calls.append(list(argv))
+            if argv[1] == "show":
+                unit = argv[2]
+                # First inspection returns masked; post-start inspection returns loaded/active
+                already_started = any(c[1] == "start" and unit in c for c in calls[:-1])
+                if already_started:
+                    out = "LoadState=loaded\nActiveState=active\nSubState=running\n"
+                else:
+                    out = "LoadState=masked\nActiveState=inactive\nSubState=dead\n"
+                return subprocess.CompletedProcess(argv, 0, out, "")
+            return subprocess.CompletedProcess(argv, 0, "", "")
+
+        with (
+            mock.patch("bridge.sentinel_pause_ctl._has_underlying_unit_file", return_value=True),
+            mock.patch("bridge.sentinel_pause_ctl.subprocess.run", side_effect=_fake_systemctl),
+        ):
+            res_unmask = apply_unit_action(
+                "resume",
+                ["fritnet-client-ai.service", "fritshield-updater.service", "ollama.service"],
+                dry_run=False,
+            )
+        self.assertTrue(res_unmask["ok"])
+        self.assertIn("fritnet-client-ai.service", res_unmask["changed"])
+        self.assertIn("fritshield-updater.service", res_unmask["changed"])
+        self.assertIn("ollama.service", res_unmask["skipped"])
+        self.assertIn(["/usr/bin/systemctl", "unmask", "fritnet-client-ai.service"], calls)
+        self.assertIn(["/usr/bin/systemctl", "unmask", "fritshield-updater.service"], calls)
+        self.assertIn(["/usr/bin/systemctl", "start", "fritnet-client-ai.service"], calls)
+        self.assertIn(["/usr/bin/systemctl", "start", "fritshield-updater.service"], calls)
+
 
 class TestLocalAPIServer(unittest.TestCase):
     def test_http_api_and_security_controls(self) -> None:

@@ -1074,22 +1074,31 @@ class ConsoleRuntime:
             load_state = str(item.get("load_state") or "unknown")
             active_state = str(item.get("active_state") or "unknown")
             sub_state = str(item.get("sub_state") or "unknown")
-            if load_state in ("not-found", "masked"):
-                installed = False
-            elif load_state == "unknown":
-                installed = any(
-                    p.exists()
-                    for p in (
-                        Path(f"/etc/systemd/system/{unit_name}"),
-                        Path(f"/lib/systemd/system/{unit_name}"),
-                        Path(f"/usr/lib/systemd/system/{unit_name}"),
-                        Path.home() / ".config" / "systemd" / "user" / unit_name,
-                    )
+            has_unit_file = any(
+                (not p.is_symlink() or os.readlink(p) != "/dev/null") and p.is_file()
+                for p in (
+                    Path(f"/usr/lib/systemd/system/{unit_name}"),
+                    Path(f"/lib/systemd/system/{unit_name}"),
+                    Path(f"/etc/systemd/system/{unit_name}"),
+                    Path.home() / ".config" / "systemd" / "user" / unit_name,
                 )
+            )
+            if load_state == "not-found":
+                installed = False
+            elif load_state == "masked":
+                installed = unit_name in (
+                    "sentinel-healer.service",
+                    "fritnet-client-ai.service",
+                    "fritshield-updater.service",
+                ) and has_unit_file
+                if installed:
+                    active_state = "masked"
+            elif load_state == "unknown":
+                installed = has_unit_file
             else:
                 installed = True
             is_active = active_state in ("active", "activating")
-            if installed and active_state in ("inactive", "failed", "dead", "deactivating"):
+            if installed and active_state in ("inactive", "failed", "dead", "deactivating", "masked"):
                 stopped_units.append(unit_name)
             units_info[key] = {
                 "unit": unit_name,
