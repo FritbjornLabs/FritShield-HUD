@@ -16,7 +16,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
+from pathlib import Path
 from typing import Any
 
 ALLOWED_SYSTEM_UNITS: tuple[str, ...] = (
@@ -32,7 +34,46 @@ ALLOWED_SYSTEM_UNITS: tuple[str, ...] = (
 ALLOWED_SYSTEM_UNIT_SET = frozenset(ALLOWED_SYSTEM_UNITS)
 _COMPANION_SOCKET_SET = frozenset({"clamav-daemon.socket"})
 _ALLOWED_SHOW_UNITS = ALLOWED_SYSTEM_UNIT_SET | _COMPANION_SOCKET_SET
-_ALLOWED_SYSTEMCTL_VERBS = frozenset({"stop", "start"})
+_ALLOWED_SYSTEMCTL_VERBS = frozenset({"stop", "start", "unmask", "enable", "reset-failed"})
+_UNMASKABLE_FRITSHIELD_UNITS = frozenset(
+    {
+        "sentinel-healer.service",
+        "fritnet-host-hive.service",
+        "fritnet-client-ai.service",
+        "fritshield-updater.service",
+    }
+)
+
+
+def _has_underlying_unit_file(unit: str) -> bool:
+    """Return True if a real unit definition exists in /usr/lib, /lib, or /etc (not /dev/null)."""
+    for prefix in ("/usr/lib/systemd/system", "/lib/systemd/system", "/etc/systemd/system"):
+        p = Path(prefix) / unit
+        if p.is_symlink():
+            try:
+                if os.readlink(p) == "/dev/null":
+                    continue
+            except OSError:
+                continue
+        if p.is_file():
+            return True
+    return False
+
+
+def _systemctl_daemon_reload(timeout: int = 20) -> tuple[bool, str]:
+    try:
+        proc = subprocess.run(
+            ["/usr/bin/systemctl", "daemon-reload"],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        return False, str(exc)
+    if proc.returncode == 0:
+        return True, "ok"
+    return False, (proc.stderr or proc.stdout or f"exit {proc.returncode}").strip()
 
 
 def parse_units_arg(raw_units: str) -> list[str]:
@@ -164,7 +205,24 @@ def apply_unit_action(action: str, units: list[str], dry_run: bool = False) -> d
         load_state = before.get("LoadState", "unknown")
         active_state = before.get("ActiveState", "unknown")
 
-        if load_state in ("not-found", "masked"):
+        if load_state == "not-found":
+            results[unit] = {
+                "ok": True,
+                "skipped": True,
+                "reason": load_state,
+                "before": active_state,
+                "after": active_state,
+            }
+            skipped.append(unit)
+            continue
+
+        can_unmask = (
+            action == "resume"
+            and load_state == "masked"
+            and unit in _UNMASKABLE_FRITSHIELD_UNITS
+            and _has_underlying_unit_file(unit)
+        )
+        if load_state == "masked" and not can_unmask:
             results[unit] = {
                 "ok": True,
                 "skipped": True,
@@ -196,9 +254,9 @@ def apply_unit_action(action: str, units: list[str], dry_run: bool = False) -> d
             results[unit] = {
                 "ok": True,
                 "dry_run": True,
-                "before": active_state,
+                "before": "masked" if can_unmask else active_state,
                 "target_units": target_units,
-                "verb": "stop" if action == "pause" else "start",
+                "verb": "stop" if action == "pause" else ("unmask+start" if can_unmask else "start"),
             }
             changed.append(unit)
             continue
@@ -227,6 +285,18 @@ def apply_unit_action(action: str, units: list[str], dry_run: bool = False) -> d
                 continue
             ok, detail = _systemctl_cmd("stop", target_units)
         else:
+            if can_unmask:
+                etc_mask = Path("/etc/systemd/system") / unit
+                if etc_mask.is_symlink():
+                    try:
+                        if os.readlink(etc_mask) == "/dev/null":
+                            etc_mask.unlink()
+                    except OSError:
+                        pass
+                _systemctl_cmd("unmask", [unit])
+                _systemctl_daemon_reload()
+                _systemctl_cmd("reset-failed", [unit])
+                _systemctl_cmd("enable", [unit])
             ok, detail = _systemctl_cmd("start", target_units)
 
         after = _systemctl_show(unit)

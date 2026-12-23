@@ -67,13 +67,18 @@ def detect_installed_capabilities(sentinel_stack_dir: Path) -> set[str]:
     ):
         caps.add("mobileman_host")
 
-    if Path("/etc/systemd/system/fritnet-client-ai.service").exists():
+    if (
+        Path("/etc/systemd/system/fritnet-client-ai.service").exists()
+        or Path("/usr/lib/systemd/system/fritnet-client-ai.service").exists()
+        or Path("/lib/systemd/system/fritnet-client-ai.service").exists()
+        or Path("/etc/fritnet/client_tier.json").is_file()
+    ):
         caps.add("client_ai")
 
     if (
         (sentinel_stack_dir / "fritnet_hive.py").is_file()
         or Path("/opt/sentinel-healer/fritnet_hive.py").is_file()
-        or Path("/etc/systemd/system/fritnet-client-ai.service").exists()
+        or "client_ai" in caps
     ):
         caps.add("client_hive")
 
@@ -707,6 +712,29 @@ def default_actions(sentinel_stack_dir: Path, console_repo_dir: Path, local_cach
             requires_root=False,
             confirm=False,
             badge="CLIENT",
+            requires_capability="client_ai",
+        ),
+        ConsoleAction(
+            id="workstation-repair-services",
+            label="Unmask & Repair Workstation Services",
+            category="Operations",
+            description="Unmask, reload, enable, and restart fritnet-client-ai.service and fritshield-updater.service via a single pkexec prompt.",
+            command=(
+                "pkexec /bin/sh -c '"
+                "for u in fritnet-client-ai.service fritshield-updater.service; do "
+                "if [ -L \"/etc/systemd/system/$u\" ] && [ \"$(readlink \"/etc/systemd/system/$u\" 2>/dev/null || true)\" = \"/dev/null\" ]; then "
+                "rm -f \"/etc/systemd/system/$u\"; fi; "
+                "/usr/bin/systemctl unmask \"$u\" >/dev/null 2>&1 || true; "
+                "done; "
+                "/usr/bin/systemctl daemon-reload && "
+                "/usr/bin/systemctl reset-failed fritnet-client-ai.service fritshield-updater.service >/dev/null 2>&1 || true; "
+                "/usr/bin/systemctl enable --now fritnet-client-ai.service fritshield-updater.service && "
+                "/usr/bin/systemctl restart fritnet-client-ai.service fritshield-updater.service' && "
+                "systemctl status fritnet-client-ai.service fritshield-updater.service --no-pager"
+            ),
+            requires_root=True,
+            confirm=False,
+            badge="REPAIR",
             requires_capability="client_ai",
         ),
         ConsoleAction(
