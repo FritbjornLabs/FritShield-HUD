@@ -153,6 +153,12 @@ def detect_installed_capabilities(sentinel_stack_dir: Path) -> set[str]:
     ):
         caps.add("bashcraft_host")
 
+    if (
+        (sentinel_stack_dir / "updater" / "suite_updater.py").is_file()
+        or Path("/opt/sentinel-healer/updater/suite_updater.py").is_file()
+    ):
+        caps.add("suite_updater")
+
     return caps
 
 
@@ -241,6 +247,38 @@ def default_actions(sentinel_stack_dir: Path, console_repo_dir: Path, local_cach
             confirm=True,
             cwd=sdir,
             badge="UPDATE",
+        ),
+        ConsoleAction(
+            id="suite-list-staged",
+            label="Inspect Staged Suite Updates",
+            category="Governance",
+            description="Inspect unverified remote suite commits staged for explicit operator signature/approval.",
+            command=(
+                "if [ -f /opt/sentinel-healer/updater/suite_updater.py ]; then "
+                "/usr/bin/python3 /opt/sentinel-healer/updater/suite_updater.py --list-staged; "
+                f"else /usr/bin/python3 {shlex.quote(sdir + '/updater/suite_updater.py')} --list-staged; fi"
+            ),
+            requires_root=False,
+            confirm=False,
+            cwd=sdir,
+            badge="STAGED",
+            requires_capability="suite_updater",
+        ),
+        ConsoleAction(
+            id="suite-approve-staged",
+            label="Approve All Staged Suite Updates",
+            category="Governance",
+            description="Explicitly authorize staged suite commit SHAs via pkexec after reviewing staged diffs.",
+            command=(
+                "if [ -f /opt/sentinel-healer/updater/suite_updater.py ]; then "
+                "pkexec /usr/bin/python3 /opt/sentinel-healer/updater/suite_updater.py --approve-staged all; "
+                f"else pkexec /usr/bin/python3 {shlex.quote(sdir + '/updater/suite_updater.py')} --approve-staged all; fi"
+            ),
+            requires_root=True,
+            confirm=True,
+            cwd=sdir,
+            badge="APPROVE",
+            requires_capability="suite_updater",
         ),
         ConsoleAction(
             id="live-journal",
