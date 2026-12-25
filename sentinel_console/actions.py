@@ -159,6 +159,9 @@ def detect_installed_capabilities(sentinel_stack_dir: Path) -> set[str]:
     ):
         caps.add("suite_updater")
 
+    if "unity_hud" in caps and "host_hive" in caps:
+        caps.add("unity_host_hive")
+
     return caps
 
 
@@ -1071,6 +1074,62 @@ def default_actions(sentinel_stack_dir: Path, console_repo_dir: Path, local_cach
             keep_open=False,
             badge="TRANSFER",
             requires_capability="bashcraft_host",
+        ),
+        ConsoleAction(
+            id="suite-rollback-status",
+            label="Check Rollback Snapshot & Health Gate",
+            category="Updates",
+            description="Inspect cached Last-Known-Good .deb/git rollback snapshot readiness and run the post-update health gate check.",
+            command=f"UPD={shlex.quote(sdir + '/updater/suite_updater.py')}; [ -f /opt/sentinel-healer/updater/suite_updater.py ] && UPD=/opt/sentinel-healer/updater/suite_updater.py; /usr/bin/python3 \"$UPD\" --rollback-status && /usr/bin/python3 \"$UPD\" --health-gate",
+            requires_root=False,
+            confirm=False,
+            badge="LKG",
+            requires_capability="suite_updater",
+        ),
+        ConsoleAction(
+            id="suite-rollback-lkg",
+            label="Rollback Local Suite to Last-Known-Good",
+            category="Updates",
+            description="Restore the cached Last-Known-Good .deb/git snapshot and verify the post-rollback service health gate.",
+            command=f"UPD={shlex.quote(sdir + '/updater/suite_updater.py')}; [ -f /opt/sentinel-healer/updater/suite_updater.py ] && UPD=/opt/sentinel-healer/updater/suite_updater.py; pkexec /usr/bin/python3 \"$UPD\" --rollback",
+            requires_root=True,
+            confirm=True,
+            badge="ROLLBACK",
+            requires_capability="suite_updater",
+        ),
+        ConsoleAction(
+            id="hive-sniper-probe-nodes",
+            label="Sniper Probe All Paired Nodes",
+            category="Fleet C2",
+            description="Dispatch a read-only Sniper telemetry, service continuity, and rollback readiness probe to all connected workstations.",
+            command=f"HV={shlex.quote(sdir + '/fritnet_hive.py')}; [ -f /opt/sentinel-healer/fritnet_hive.py ] && HV=/opt/sentinel-healer/fritnet_hive.py; pkexec /usr/bin/python3 \"$HV\" push-command --node '*' --cmd sniper_probe",
+            requires_root=True,
+            confirm=False,
+            badge="SNIPER",
+            requires_capability="host_hive",
+        ),
+        ConsoleAction(
+            id="hive-rollback-all-nodes",
+            label="Remote Rollback All Paired Nodes (LKG)",
+            category="Fleet C2",
+            description="Dispatch an Ed25519-signed remote rollback directive to restore cached Last-Known-Good snapshots on paired workstations.",
+            command=f"HV={shlex.quote(sdir + '/fritnet_hive.py')}; [ -f /opt/sentinel-healer/fritnet_hive.py ] && HV=/opt/sentinel-healer/fritnet_hive.py; pkexec /usr/bin/python3 \"$HV\" push-command --node '*' --cmd suite_rollback",
+            requires_root=True,
+            confirm=True,
+            badge="ROLLBACK",
+            requires_capability="host_hive",
+        ),
+        ConsoleAction(
+            id="unity-sniper-cockpit",
+            label="Open Unity Sniper AI & Node Rollback HUD",
+            category="Unity HUD",
+            description="Open FritShield Unity HUD (http://127.0.0.1:8797/) to access Remote Sniper AI Ops, Diff Preview, Execution Timeline, and Fleet Rollback Matrix.",
+            command="if [ -x \"$HOME/.local/bin/fritshield-unity-ui\" ]; then \"$HOME/.local/bin/fritshield-unity-ui\"; else xdg-open http://127.0.0.1:8797/; fi",
+            requires_root=False,
+            confirm=False,
+            keep_open=False,
+            badge="SNIPER",
+            requires_capability="unity_host_hive",
         ),
     ]
 
