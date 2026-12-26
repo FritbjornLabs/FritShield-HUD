@@ -162,6 +162,12 @@ def detect_installed_capabilities(sentinel_stack_dir: Path) -> set[str]:
     if "unity_hud" in caps and "host_hive" in caps:
         caps.add("unity_host_hive")
 
+    if "host_hive" in caps and (
+        (sentinel_stack_dir / "sentinel_modules" / "cloud_providers.py").is_file()
+        or Path("/opt/sentinel-healer/sentinel_modules/cloud_providers.py").is_file()
+    ):
+        caps.add("sniper_comm_host")
+
     return caps
 
 
@@ -642,6 +648,40 @@ def default_actions(sentinel_stack_dir: Path, console_repo_dir: Path, local_cach
             cwd=sdir,
             badge="UFW",
             requires_capability="host_hive",
+        ),
+        ConsoleAction(
+            id="hive-sniper-comms-inspect",
+            label="Inspect Sniper AI Dialogue & Receipts",
+            category="Fritnet Hive",
+            description="View live Node <-> Host Sniper AI help/permission requests, signed Host receipts, self-approved BashCraft dispatches, and fleet knowledge gaps.",
+            command=(
+                "python3 -c 'import json, pathlib; p=pathlib.Path(\"/run/sentinel-healer/hive_snapshot.json\"); "
+                "d=json.loads(p.read_text()) if p.is_file() else {}; "
+                "print(json.dumps({\"sniper_comms\": d.get(\"sniper_comms\", [])[-10:], "
+                "\"pending_sniper_approvals\": d.get(\"pending_sniper_approvals\", []), "
+                "\"fleet_knowledge_gaps\": d.get(\"fleet_knowledge_gaps\", [])[-10:]}, indent=2))'"
+            ),
+            requires_root=False,
+            confirm=False,
+            cwd=sdir,
+            badge="SNIPER",
+            requires_capability="sniper_comm_host",
+        ),
+        ConsoleAction(
+            id="hive-push-sniper-probe",
+            label="Push Fleet Sniper Probe",
+            category="Fritnet Hive",
+            description="Enqueue a read-only Sniper deep telemetry & self-awareness probe across all connected workstations.",
+            command=(
+                "HIVE_BIN=/opt/sentinel-healer/fritnet_hive.py; "
+                f"[ -f \"$HIVE_BIN\" ] || HIVE_BIN={shlex.quote(sdir + '/fritnet_hive.py')}; "
+                "pkexec /usr/bin/python3 \"$HIVE_BIN\" push-command --node '*' --cmd sniper_probe"
+            ),
+            requires_root=True,
+            confirm=False,
+            cwd=sdir,
+            badge="PROBE",
+            requires_capability="sniper_comm_host",
         ),
         ConsoleAction(
             id="bashcraft-remote-terminal",
