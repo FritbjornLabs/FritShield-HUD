@@ -2309,6 +2309,27 @@
         }
         gridEl.appendChild(box);
       }
+      if (alerts.length) {
+        const alertBox = document.createElement("div");
+        alertBox.style.cssText = "grid-column: 1 / -1; padding:0.7rem 0.8rem; border:1px solid rgba(56,189,248,0.3); border-radius:8px; background:rgba(15,23,42,0.58); margin-top:0.35rem;";
+        const ah = document.createElement("div");
+        ah.style.cssText = "font-weight:600; font-size:0.84rem; margin-bottom:0.35rem;";
+        ah.textContent = `Analyzed Fleet Correlation & Integrity Incidents (${alerts.length})`;
+        alertBox.appendChild(ah);
+        for (const a of alerts.slice(-6).reverse()) {
+          const ai = (a && typeof a.ai_analysis === "object" && a.ai_analysis) ? a.ai_analysis : {};
+          const verdict = String(ai.verdict || (a.severity === "info" ? "benign" : "suspicious")).toUpperCase();
+          const expl = a.explanation || ai.explanation || a.summary || "";
+          const recs = Array.isArray(ai.recommended_actions) && ai.recommended_actions.length
+            ? ` | Next: ${ai.recommended_actions.join(" ; ")}`
+            : "";
+          const row = document.createElement("div");
+          row.style.cssText = "font-size:0.78rem; padding:0.35rem 0; border-top:1px solid rgba(148,163,184,0.14); word-break:break-word;";
+          row.textContent = `[${verdict}] ${a.timestamp || ""} (${(a.nodes || []).join(", ") || "fleet"}) — ${expl}${recs}`;
+          alertBox.appendChild(row);
+        }
+        gridEl.appendChild(alertBox);
+      }
     } catch (err) {
       summaryEl.textContent = `Hive status unavailable: ${err.message}`;
     }
