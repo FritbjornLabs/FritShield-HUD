@@ -92,6 +92,7 @@ jobs:
         env:
           EXTRA_REGEX: ${{ secrets.PRIVACY_GUARD_EXTRA_REGEX }}
         run: |
+          EXTRA_REGEX="$(printf '%s' "$EXTRA_REGEX" | tr '\r\n' '|' | sed -E 's/\|+/|/g; s/^\|//; s/\|$//')"
           if [ -z "$EXTRA_REGEX" ]; then
             echo "PRIVACY_GUARD_EXTRA_REGEX secret not configured; skipping private-pattern scan."
             exit 0
