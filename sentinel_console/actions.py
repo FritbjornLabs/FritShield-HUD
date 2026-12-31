@@ -290,6 +290,41 @@ def default_actions(sentinel_stack_dir: Path, console_repo_dir: Path, local_cach
             requires_capability="suite_updater",
         ),
         ConsoleAction(
+            id="suite-reset-lan-host",
+            label="Reset Repo to LAN Host",
+            category="Updates",
+            description="Reset local sentinel-stack checkout to lan-host/main via pkexec to recover diverged pull-only nodes.",
+            command=(
+                "pkexec /usr/bin/python3 -c \"import subprocess,pathlib; "
+                "p=next((str(d) for d in [pathlib.Path('/opt/sentinel-healer'),*pathlib.Path('/home').glob('*/sentinel-stack')] if (d/'.git').is_dir()), None); "
+                "assert p, 'sentinel-stack repo not found'; "
+                "subprocess.run(['git','-C',p,'reset','--hard','lan-host/main'], check=True)\""
+            ),
+            requires_root=True,
+            confirm=True,
+            cwd=sdir,
+            badge="RESET",
+            requires_capability="suite_updater",
+        ),
+        ConsoleAction(
+            id="suite-reset-origin",
+            label="Reset Repo to Origin Main",
+            category="Updates",
+            description="Fetch and reset local sentinel-stack checkout to origin/main via pkexec to recover diverged pull-only nodes.",
+            command=(
+                "pkexec /usr/bin/python3 -c \"import subprocess,pathlib; "
+                "p=next((str(d) for d in [pathlib.Path('/opt/sentinel-healer'),*pathlib.Path('/home').glob('*/sentinel-stack')] if (d/'.git').is_dir()), None); "
+                "assert p, 'sentinel-stack repo not found'; "
+                "subprocess.run(['git','-C',p,'fetch','origin','main'], check=True); "
+                "subprocess.run(['git','-C',p,'reset','--hard','origin/main'], check=True)\""
+            ),
+            requires_root=True,
+            confirm=True,
+            cwd=sdir,
+            badge="RESET",
+            requires_capability="suite_updater",
+        ),
+        ConsoleAction(
             id="live-journal",
             label="Tail Healer Journal",
             category="Diagnostics",
