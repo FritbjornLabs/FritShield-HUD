@@ -8,6 +8,7 @@ import re
 import time
 import urllib.error
 import urllib.request
+from .safe_http import safe_urlopen
 from pathlib import Path
 from typing import Any
 
@@ -1294,7 +1295,7 @@ class OllamaGenUIEngine:
         error = ""
         try:
             base_url = validate_loopback_url(self.ollama_url)
-            with urllib.request.urlopen(f"{base_url}/api/tags", timeout=3.0) as resp:
+            with safe_urlopen(f"{base_url}/api/tags", timeout=3.0) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
                 reachable = True
                 for m in data.get("models") or []:
@@ -1315,7 +1316,7 @@ class OllamaGenUIEngine:
         if reachable:
             try:
                 base_url = validate_loopback_url(self.ollama_url)
-                with urllib.request.urlopen(f"{base_url}/api/ps", timeout=3.0) as resp:
+                with safe_urlopen(f"{base_url}/api/ps", timeout=3.0) as resp:
                     ps_data = json.loads(resp.read().decode("utf-8"))
                     for m in ps_data.get("models") or []:
                         if isinstance(m, dict) and m.get("name"):
@@ -1439,7 +1440,7 @@ class OllamaGenUIEngine:
             method="POST",
         )
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout_sec) as resp:
+            with safe_urlopen(req, timeout=self.timeout_sec) as resp:
                 raw_resp = json.loads(resp.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:
             detail = exc.read().decode("utf-8", errors="replace")[:300]

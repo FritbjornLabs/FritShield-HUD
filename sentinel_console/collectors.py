@@ -12,6 +12,7 @@ import socket
 import subprocess
 import time
 import urllib.request
+from .safe_http import safe_urlopen
 from pathlib import Path
 from typing import Any
 
@@ -303,7 +304,7 @@ def _read_ollama_status(ollama_url: str) -> dict[str, Any]:
     except ValueError:
         return res
     try:
-        with urllib.request.urlopen(f"{base}/api/tags", timeout=1.5) as resp:
+        with safe_urlopen(f"{base}/api/tags", timeout=1.5) as resp:
             if resp.status == 200:
                 payload = json.loads(resp.read().decode("utf-8"))
                 res["reachable"] = True
@@ -320,7 +321,7 @@ def _read_ollama_status(ollama_url: str) -> dict[str, Any]:
         return res
 
     try:
-        with urllib.request.urlopen(f"{base}/api/ps", timeout=1.5) as resp:
+        with safe_urlopen(f"{base}/api/ps", timeout=1.5) as resp:
             if resp.status == 200:
                 payload = json.loads(resp.read().decode("utf-8"))
                 res["running_models"] = [
