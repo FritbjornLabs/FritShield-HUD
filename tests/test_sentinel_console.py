@@ -1084,7 +1084,7 @@ class TestGenerativeUIHUD(unittest.TestCase):
                         return FakeResp()
                     return real_urlopen(req, *args, **kwargs)
 
-                with mock.patch("urllib.request.urlopen", side_effect=selective_urlopen):
+                with mock.patch("sentinel_console.genui_engine.safe_urlopen", side_effect=selective_urlopen):
                     req_gen = urllib.request.Request(
                         f"{base}/api/v1/genui/generate",
                         data=json.dumps({"prompt": "Show CPU and GPU vitals", "model": "gemma4-fast:latest"}).encode("utf-8"),

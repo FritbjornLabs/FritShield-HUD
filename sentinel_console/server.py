@@ -29,6 +29,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlparse
 import urllib.error
 import urllib.request
+from .safe_http import safe_urlopen
 
 from . import __app_name__, __version__
 from .actions import ActionRegistry
@@ -924,7 +925,7 @@ class ConsoleRuntime:
             url = f"http://{host}:{port}/hive/v1/discover"
             try:
                 req = urllib.request.Request(url, method="GET")
-                with urllib.request.urlopen(req, timeout=timeout) as resp:
+                with safe_urlopen(req, timeout=timeout) as resp:
                     if resp.status == 200:
                         data = json.loads(resp.read(8192).decode("utf-8"))
                         if isinstance(data, dict) and data.get("service") == "fritnet-host-hive":
@@ -1012,7 +1013,7 @@ class ConsoleRuntime:
             method="POST",
         )
         try:
-            with urllib.request.urlopen(req, timeout=8) as resp:
+            with safe_urlopen(req, timeout=8) as resp:
                 data = json.loads(resp.read(16384).decode("utf-8"))
         except urllib.error.HTTPError as exc:
             err_body = exc.read(4096).decode("utf-8", errors="replace")
